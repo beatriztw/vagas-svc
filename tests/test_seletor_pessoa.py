@@ -624,6 +624,16 @@ EXCECOES = {
     ("POST", "/pedidos-ia/proximo"),  # fila global do worker (Bearer): a pessoa vem do pedido
     ("PUT", "/pedidos-ia/{id}"),  # idem
     ("POST", "/tela/pessoa"),  # troca a pessoa: não lê dado de ninguém
+    # Mensageiro do Telegram (Bearer): a pessoa vem do pareamento do chat, nunca da requisição.
+    ("POST", "/interno/mensageiro/pareamentos"),
+    ("GET", "/interno/mensageiro/chats/{chat_id}"),
+    ("PUT", "/interno/mensageiro/chats/{chat_id}/aviso"),
+    ("DELETE", "/interno/mensageiro/chats/{chat_id}"),
+    ("GET", "/interno/mensageiro/avisos"),
+    ("POST", "/interno/mensageiro/avisos"),
+    ("GET", "/interno/mensageiro/pessoas/{pessoa_id}/resumo"),
+    ("GET", "/interno/mensageiro/pessoas/{pessoa_id}/mensagens"),
+    ("POST", "/interno/mensageiro/pessoas/{pessoa_id}/mensagens"),
 }
 
 

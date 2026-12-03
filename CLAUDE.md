@@ -23,7 +23,7 @@ escreve código e para o review automático.
 
 ## Banco
 - Uma conexão do pool por chamada. Conexão compartilhada entre requisições mistura transações e perde gravações.
-- Todo dado é de uma pessoa (`pessoa_id`): o repositório recebe a pessoa no construtor e toda consulta filtra e grava por ela. Nenhuma vaga é compartilhada: a mesma URL de duas pessoas são duas linhas. Só a fila do worker de IA, a coleta agendada e a conferência leem todas as pessoas.
+- Todo dado é de uma pessoa (`pessoa_id`): o repositório recebe a pessoa no construtor e toda consulta filtra e grava por ela. Nenhuma vaga é compartilhada: a mesma URL de duas pessoas são duas linhas. Só a fila do worker de IA, a coleta agendada, a conferência e o mensageiro do Telegram (`MensageiroRepository`, que recebe a pessoa em cada método) leem todas as pessoas.
 - Tabela nova que aponta para vaga usa a chave composta `(pessoa_id, vaga_url)`; nunca só a URL.
 - Teste de repositório ou rota nova tem duas pessoas com a mesma URL e confere que uma não enxerga a outra.
 
