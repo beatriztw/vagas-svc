@@ -14,4 +14,10 @@
   </div>
   {% include "tela/_providers_form.html" %}
 </section>
+<section class="painel painel-perfil" aria-labelledby="t-telegram">
+  <div class="painel-cabecalho">
+    <h2 id="t-telegram">Avisos no Telegram</h2>
+  </div>
+  <div id="telegram" hx-get="/tela/telegram" hx-trigger="load" hx-swap="outerHTML">Carregando…</div>
+</section>
 {% endblock %}

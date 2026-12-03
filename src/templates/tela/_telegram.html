@@ -1,0 +1,15 @@
+{# Avisos pelo Telegram (em "Meu perfil"). `pareamento` é o chat ligado ou None; `codigo` só vem logo depois de gerar e vence o estado. #}
+<div id="telegram" class="telegram">
+  {% if codigo %}
+  <p>No Telegram, {% if bot %}abra <a href="https://t.me/{{ bot }}?start={{ codigo }}" target="_blank" rel="noopener noreferrer">@{{ bot }}</a> e toque em Iniciar, ou {% endif %}mande para o bot:</p>
+  <p><code class="telegram-codigo">/start {{ codigo }}</code></p>
+  <p class="dica">O código vale {{ validade_min }} minutos e uma vez só. Depois de mandar, recarregue esta página.</p>
+  {% elif pareamento %}
+  <p>Telegram ligado. {% if pareamento.aviso_ativo %}O bot avisa quando aparecer vaga com nota {{ pareamento.nota_minima }} ou mais{% else %}Avisos pausados pelo bot (mande <code>/voltar</code> para ligar){% endif %}. Mande <code>resumo</code> no chat para ver as melhores vagas.</p>
+  <button type="button" class="botao" hx-delete="/tela/telegram" hx-target="#telegram" hx-swap="outerHTML"
+          hx-confirm="Desligar os avisos do Telegram?">Desligar o Telegram</button>
+  {% else %}
+  <p class="dica">Receba no Telegram as vagas novas com nota alta da IA e peça um resumo quando quiser.</p>
+  <button type="button" class="botao" hx-post="/tela/telegram/codigo" hx-target="#telegram" hx-swap="outerHTML">Gerar código</button>
+  {% endif %}
+</div>

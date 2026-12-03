@@ -20,6 +20,7 @@ from src.client.armazenamento import Armazenamento
 from src.controller.candidaturas import criar_router_candidaturas
 from src.controller.contexto_pessoa import ContextoPessoa
 from src.controller.ia_metricas import criar_router_ia_metricas
+from src.controller.mensageiro import criar_router_mensageiro
 from src.controller.perfil_providers import criar_router_perfil_providers
 from src.controller.pedidos_ia import criar_router_pedidos_ia
 from src.controller.pessoa_selecionada import criar_pessoa_da_requisicao
@@ -30,6 +31,7 @@ from src.controller.tela_ia import criar_router_tela_ia
 from src.controller.tela_curriculos import criar_router_tela_curriculos
 from src.controller.tela_perfil import criar_router_tela_perfil
 from src.controller.tela_pessoa import criar_router_tela_pessoa
+from src.controller.tela_telegram import criar_router_tela_telegram
 from src.controller.tela_seguranca import DIRETORIO_STATIC, caminho_da_tela, eh_htmx, templates
 from src.model.curriculo import Curriculo
 from src.model.erros import DadoInvalido
@@ -50,6 +52,7 @@ from src.repository.base import (
     validar_perfil,
 )
 from src.repository.candidatura import CandidaturaRepository, CandidaturaRepositoryMemoria, vaga_por_url_em
+from src.repository.mensageiro import MensageiroRepository, MensageiroRepositoryMemoria
 from src.repository.pedido_ia import PedidoIARepository, PedidoIARepositoryMemoria
 from src.repository.pessoa import PessoaRepository, PessoaRepositoryMemoria
 from src.repository.pessoa_provider import PessoaProviderRepository, PessoaProviderRepositoryMemoria
@@ -61,6 +64,7 @@ from src.service.candidatura_service import CandidaturaService
 from src.service.coleta_service import ColetaDaPessoa, ColetaService, RepositoriosDaPessoa
 from src.service.detalhe_service import DetalheService
 from src.service.historico_service import HistoricoService
+from src.service.mensageiro_service import MensageiroService
 from src.service.pedido_ia_service import FabricasPorPessoa, PedidoIAService
 from src.service.providers_pessoa import (
     ProvidersDaPessoa,
@@ -249,6 +253,7 @@ def criar_app(
     providers_da_pessoa: Callable[[int], PessoaProviderRepository] | None = None,
     fabricas: FabricasPorPessoa | None = None,
     conferencia: Callable[[VagaEncontradaRepository], ConferenciaService] | None = None,
+    mensageiro: MensageiroRepository | None = None,
 ) -> FastAPI:
     """Sem `encontradas` e `candidaturas`, o histórico da coleta e as candidaturas ficam em memória (testes);
     a produção passa os do Postgres. Sem `detalhe`, a tela não busca o detalhe no provider (testes).
@@ -401,6 +406,14 @@ def criar_app(
     # A fila do worker é de todas as pessoas (Bearer, sem pessoa da requisição); só o rótulo usa o contexto.
     app.include_router(criar_router_pedidos_ia(app.state.pedido_ia_service, contexto_da_requisicao))
     app.include_router(criar_router_ia_metricas(contexto_da_requisicao))
+    # Mensageiro do Telegram (Bearer próprio): os chats de todas as pessoas, como a fila do worker. Sem
+    # `mensageiro` (testes), em memória, com a FK (pessoa_id, vaga_url) imitada pelo histórico de cada pessoa.
+    if mensageiro is None:
+        mensageiro = MensageiroRepositoryMemoria(
+            lambda pessoa_id, url: contexto_de(pessoa_id).encontradas.obter(url) is not None
+        )
+    app.state.mensageiro = MensageiroService(mensageiro, pessoas, contexto_de)
+    app.include_router(criar_router_mensageiro(app.state.mensageiro))
 
     def erro_da_tela(request: Request, mensagem: str, status: int):
         """A tela troca HTML: o erro volta como HTML, não como JSON."""
@@ -445,6 +458,7 @@ def criar_app(
     app.include_router(criar_router_perfil_providers(contexto_da_requisicao))
     app.include_router(criar_router_tela_curriculos(contexto_da_requisicao))
     app.include_router(criar_router_tela_pessoa(pessoas))
+    app.include_router(criar_router_tela_telegram(contexto_da_requisicao, app.state.mensageiro))
 
     @app.get("/", include_in_schema=False)
     def raiz() -> RedirectResponse:
@@ -719,6 +733,12 @@ def _providers_postgres() -> type:
     return PessoaProviderRepositoryPostgres
 
 
+def _mensageiro_postgres() -> type:
+    from src.repository.mensageiro_postgres import MensageiroRepositoryPostgres
+
+    return MensageiroRepositoryPostgres
+
+
 def _coleta_agendada_postgres() -> type:
     from src.repository.coleta_agendada import RegistroColetaAgendadaPostgres
 
@@ -787,6 +807,8 @@ def criar_app_producao() -> FastAPI:
         conferencia=lambda historico: ConferenciaService(
             historico, RemotarClient(gupy=GupyClient().encerramento), LinkedInDetalheClient()
         ),
+        # Chats do Telegram de todas as pessoas (sem pessoa no construtor, como a coleta agendada).
+        mensageiro=_PorChamada(pool, _mensageiro_postgres),
     )
 
 

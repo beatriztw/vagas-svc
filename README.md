@@ -203,7 +203,7 @@ Não há login: a tela e a API JSON mostram os dados da pessoa escolhida, e a es
 
 O **seletor** fica no cabeçalho da tela, ao lado de "Meu perfil", e só aparece com mais de uma pessoa cadastrada. Lista as pessoas pelo nome de exibição (escapado na página; o nome nunca vai para log) com a escolhida marcada. Trocar é `POST /tela/pessoa` (campo `pessoa_id`, HTMX, mesma proteção de CSRF das outras mutações de `/tela`; pessoa inexistente é 422): grava o cookie (`HttpOnly`, `SameSite=Lax`, `Path=/`, 1 ano) e responde `HX-Redirect: /tela`. Cada página da tela manda, em toda requisição do HTMX, o `X-Person-Id` da pessoa que ela mostra (`hx-headers` no `<body>`): com o seletor trocado em outra aba, o "Salvar" de uma aba aberta antes grava na pessoa que estava nela, nunca na do cookie novo.
 
-Tudo o que é da pessoa usa a escolhida: lista, detalhe, salvas, candidaturas, IA, "Meu perfil" (inclusive as fontes de vaga), currículos e as rotas JSON `/perfil`, `/perfil/providers`, `/curriculos/*`, `/vagas`, `/vagas/encontradas`, `/vagas/vistas`, `/candidaturas`, `/vagas/rotulo-ia`, `/ia/metricas` e `POST /coletas` (coleta todas as pessoas e devolve o resultado da escolhida). Ficam como estão: `/pedidos-ia/*` (fila global do worker, Bearer), a coleta agendada, a CLI e a conferência. No `POST /curriculos/adaptados`, com `pedido_id` a pessoa é a dona do pedido; sem ele, a escolhida. Um teste percorre as rotas do app e falha se uma rota de `/tela` ou JSON (fora das exceções explícitas) não usar a dependência `pessoa_da_requisicao`.
+Tudo o que é da pessoa usa a escolhida: lista, detalhe, salvas, candidaturas, IA, "Meu perfil" (inclusive as fontes de vaga), currículos e as rotas JSON `/perfil`, `/perfil/providers`, `/curriculos/*`, `/vagas`, `/vagas/encontradas`, `/vagas/vistas`, `/candidaturas`, `/vagas/rotulo-ia`, `/ia/metricas` e `POST /coletas` (coleta todas as pessoas e devolve o resultado da escolhida). Ficam como estão: `/pedidos-ia/*` (fila global do worker, Bearer), `/interno/mensageiro/*` (chats de todas as pessoas, Bearer), a coleta agendada, a CLI e a conferência. No `POST /curriculos/adaptados`, com `pedido_id` a pessoa é a dona do pedido; sem ele, a escolhida. Um teste percorre as rotas do app e falha se uma rota de `/tela` ou JSON (fora das exceções explícitas) não usar a dependência `pessoa_da_requisicao`.
 
 > **Isto não é autenticação.** Quem alcança a app na rede escolhe qualquer pessoa (cookie ou cabeçalho) e vê o perfil, os currículos e as candidaturas dela. O login do PR #68 (senha e sessão) substitui este seletor.
 
@@ -320,6 +320,38 @@ Além do clique da pessoa, a compatibilidade roda em lote, uma vaga por vez, pel
 `/pedidos-ia/*` exige `Authorization: Bearer <token>`. O token vem do arquivo em `VAGAS_IA_TOKEN_FILE` (no Swarm, `/run/secrets/vagas_ia_token`) ou, na falta dele, de `VAGAS_IA_TOKEN`; a comparação usa `hmac.compare_digest`. Sem token configurado (ausente, ilegível ou vazio) as rotas respondem `503` e a app continua de pé; token ausente ou errado é `401` com `WWW-Authenticate: Bearer`.
 
 Por que Bearer, se o resto da API é aberto: no compose do claude-pi o `vagas` está em mais de uma rede e a tela é publicada na LAN, e estas rotas entregam o currículo e o perfil e aceitam escrita. Abertas, qualquer um na rede poderia reivindicar pedidos ou gravar resultados e envenenar as métricas. O `GET /curriculos/base` aberto é uma dívida que já existe, não um padrão a copiar. O worker lê o mesmo secret; o service `claude` (sandbox) não o recebe.
+
+## Avisos pelo Telegram (mensageiro)
+
+O service `mensageiro` do stack claude-pi (bot do Telegram) avisa a pessoa quando aparece vaga nova com nota da IA
+de 70 ou mais e responde `resumo`. O vagas-svc não fala com o Telegram: guarda o pareamento, as vagas já avisadas
+e a conversa, e entrega ao mensageiro, pelas rotas `/interno/mensageiro/*`, o que avisar.
+
+- **Parear:** em "Meu perfil", "Gerar código" mostra `/start <código>` (e o link `t.me/<bot>?start=<código>` com
+  `TELEGRAM_BOT_USERNAME`). O código vale 15 min e uma vez; só o hash fica no banco. Um chat aponta para uma pessoa e
+  uma pessoa tem um chat. "Desligar o Telegram" desfaz o pareamento.
+- **O que é avisado:** as vagas da lista da tela (filtro do perfil, sem expiradas), ainda não vistas, com a nota que a
+  tela mostra (`notas_validas`) maior ou igual a `nota_minima` (70), achadas depois do pareamento e ainda não
+  tratadas. Até 10 por pessoa por rodada, da maior nota para a menor. O mensageiro marca cada vaga como `enviado` ou
+  `silenciado` (aviso desligado no mensageiro) e ela não volta.
+- **Memória:** `mensagem_agente` guarda as últimas 200 mensagens de cada pessoa (entrada e saída).
+- O seletor de pessoa não é autenticação: quem abre a tela de uma pessoa pode parear o próprio Telegram a ela (o
+  mesmo que já vê na tela). O login por pessoa fecha isso.
+
+| Método e caminho | O que faz |
+|---|---|
+| `POST /interno/mensageiro/pareamentos` | `{codigo, chat_id}`: `200` com o pareamento, `404` código inválido, usado ou vencido |
+| `GET /interno/mensageiro/chats/{chat_id}` | pareamento do chat (`pessoa_id`, `aviso_ativo`, `nota_minima`) ou `404` |
+| `PUT /interno/mensageiro/chats/{chat_id}/aviso` | `{ativo}`: pausa ou religa os avisos (`/parar`, `/voltar`) |
+| `DELETE /interno/mensageiro/chats/{chat_id}` | desfaz o pareamento (`/sair`): `204` ou `404` |
+| `GET /interno/mensageiro/avisos` | `{pessoas: [{pessoa_id, chat_id, vagas: [{url, titulo, empresa, nota}]}]}` |
+| `POST /interno/mensageiro/avisos` | `{pessoa_id, vaga_urls, estado: enviado\|silenciado}`: `204`; vaga de outra pessoa `422` |
+| `GET /interno/mensageiro/pessoas/{id}/resumo` | contagens (`nao_vistas`, `avaliadas`, `acima_do_corte`) e as 10 melhores não vistas |
+| `GET/POST /interno/mensageiro/pessoas/{id}/mensagens` | lê (`?limite=` até 50) e grava `{direcao: entrada\|saida, texto}` |
+
+Todas exigem `Authorization: Bearer` com o token de `VAGAS_MENSAGEIRO_TOKEN_FILE` (ou `VAGAS_MENSAGEIRO_TOKEN`),
+diferente do token do worker de IA; sem token configurado, `503`. Escritas exigem `Content-Type: application/json`.
+Rota de pessoa sem chat pareado é `404`. O servidor não loga chat_id, código nem texto: só o id da pessoa.
 
 ## Testes
 
