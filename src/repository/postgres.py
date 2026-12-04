@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import datetime
 
 import psycopg
@@ -90,16 +91,33 @@ class PerfilBuscaRepositoryPostgres(PerfilBuscaRepository):
     def salvar(self, perfil: Perfil) -> None:
         # Mesmo contrato da memória e do SQLite: ValueError antes de chegar ao CHECK do banco.
         perfil = validar_perfil(perfil)
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            # A mesma trava de `atualizar`: um PUT no meio de um PATCH espera, e o PATCH não grava por cima dele.
+            cur.execute("SELECT 1 FROM pessoa WHERE id = %s FOR UPDATE", (self._pessoa_id,))
+            self._gravar(cur, perfil)
+
+    def _gravar(self, cur, perfil: Perfil) -> None:
         colunas = list(perfil_para_linha(perfil))
         nomes = ", ".join(colunas)
         valores = ", ".join(f"%({c})s" for c in colunas)
         atualizacao = ", ".join(f"{c} = EXCLUDED.{c}" for c in colunas)
-        with self._conn.transaction(), self._conn.cursor() as cur:
-            cur.execute(
-                f"INSERT INTO perfil_busca (pessoa_id, {nomes}) VALUES (%(pessoa_id)s, {valores}) "
-                f"ON CONFLICT (pessoa_id) DO UPDATE SET {atualizacao}, atualizado_em = now()",
-                {**perfil_para_linha(perfil), "pessoa_id": self._pessoa_id},
-            )
+        cur.execute(
+            f"INSERT INTO perfil_busca (pessoa_id, {nomes}) VALUES (%(pessoa_id)s, {valores}) "
+            f"ON CONFLICT (pessoa_id) DO UPDATE SET {atualizacao}, atualizado_em = now()",
+            {**perfil_para_linha(perfil), "pessoa_id": self._pessoa_id},
+        )
+
+    def atualizar(self, mudar: Callable[[Perfil | None], Perfil]) -> tuple[Perfil | None, Perfil]:
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            # Trava a linha da pessoa (como `pessoa_provider_postgres.salvar`): outro PATCH ou PUT espera o commit
+            # deste e lê o que ele gravou. Sem a trava, os dois leriam o mesmo perfil e o segundo apagaria o primeiro.
+            cur.execute("SELECT 1 FROM pessoa WHERE id = %s FOR UPDATE", (self._pessoa_id,))
+            cur.execute("SELECT * FROM perfil_busca WHERE pessoa_id = %s", (self._pessoa_id,))
+            linha = cur.fetchone()
+            antes = linha_para_perfil(linha) if linha else None
+            depois = validar_perfil(mudar(antes))
+            self._gravar(cur, depois)
+        return antes, normalizar_perfil(depois)
 
 
 class CurriculoRepositoryPostgres(CurriculoRepository):

@@ -9,7 +9,7 @@ from fastapi.responses import RedirectResponse
 from src.controller.contexto_pessoa import ContextoPessoa
 from src.controller.tela_seguranca import PREFIXO_TELA, eh_htmx, exigir_mutacao_da_tela, resposta_de_erro, templates
 from src.model.erros import DadoInvalido
-from src.model.pedido_ia import EstadoPedidoIA, PedidoIA, TipoPedidoIA
+from src.model.pedido_ia import PedidoIA
 from src.repository.pedido_ia import id_possivel
 from src.service.curriculo_pdf import gerar_pdf, nome_do_arquivo, nome_utf8_do_arquivo
 from src.service.pedido_ia_service import MAX_URL, PedidoIAService
@@ -84,10 +84,7 @@ def criar_router_tela_ia(contexto_da_pessoa: Callable[..., ContextoPessoa]) -> A
         return pedido(request, p, 200 if p.ativo else PARAR_POLLING)
 
     def adaptado_do(servico: PedidoIAService, id: str):
-        p = buscar(servico, id)
-        if p is not None and p.tipo == TipoPedidoIA.CURRICULO and p.estado == EstadoPedidoIA.PRONTO and p.curriculo_id:
-            return p, servico.curriculos.obter(p.curriculo_id)
-        return p, None
+        return servico.adaptado_do_pedido(id_da_rota(id))
 
     def nao_encontrado():
         return Response("Currículo não encontrado", status_code=404, media_type="text/plain; charset=utf-8", headers=SEM_CACHE)

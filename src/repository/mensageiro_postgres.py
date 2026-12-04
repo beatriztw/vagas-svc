@@ -4,6 +4,7 @@ from datetime import datetime
 import psycopg
 from psycopg import errors
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from src.model.erros import DadoInvalido
 from src.model.mensageiro import (
@@ -55,6 +56,8 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
             pessoa_id = linha["pessoa_id"]
             # O chat sai de quem o tinha e a pessoa perde o chat anterior; depois grava o novo par.
             cur.execute("DELETE FROM pessoa_telegram WHERE chat_id = %s OR pessoa_id = %s", (chat_id, pessoa_id))
+            # Conversa nova: a memória de trabalho do chat anterior (ação esperando "sim") não vale para este.
+            cur.execute("DELETE FROM estado_mensageiro WHERE pessoa_id = %s", (pessoa_id,))
             cur.execute(
                 f"INSERT INTO pessoa_telegram (pessoa_id, chat_id, pareado_em) VALUES (%s, %s, %s) RETURNING {_COLUNAS}",
                 (pessoa_id, chat_id, agora),
@@ -79,6 +82,7 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
     def desparear_pessoa(self, pessoa_id: int) -> bool:
         with self._conn.transaction(), self._conn.cursor() as cur:
             cur.execute("DELETE FROM pareamento_telegram WHERE pessoa_id = %s", (pessoa_id,))
+            cur.execute("DELETE FROM estado_mensageiro WHERE pessoa_id = %s", (pessoa_id,))
             cur.execute("DELETE FROM pessoa_telegram WHERE pessoa_id = %s", (pessoa_id,))
             return cur.rowcount > 0
 
@@ -89,6 +93,28 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
                 (ativo, chat_id),
             )
             return _pareamento(cur.fetchone())
+
+    def definir_nota_minima(self, pessoa_id: int, nota_minima: int) -> Pareamento | None:
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"UPDATE pessoa_telegram SET nota_minima = %s WHERE pessoa_id = %s RETURNING {_COLUNAS}",
+                (nota_minima, pessoa_id),
+            )
+            return _pareamento(cur.fetchone())
+
+    def obter_estado(self, pessoa_id: int) -> dict | None:
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT estado FROM estado_mensageiro WHERE pessoa_id = %s", (pessoa_id,))
+            linha = cur.fetchone()
+        return linha[0] if linha is not None else None
+
+    def gravar_estado(self, pessoa_id: int, estado: dict) -> None:
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO estado_mensageiro (pessoa_id, estado, atualizado_em) VALUES (%s, %s, now()) "
+                "ON CONFLICT (pessoa_id) DO UPDATE SET estado = EXCLUDED.estado, atualizado_em = now()",
+                (pessoa_id, Jsonb(estado)),
+            )
 
     def avisadas(self, pessoa_id: int) -> set[str]:
         with self._conn.cursor() as cur:

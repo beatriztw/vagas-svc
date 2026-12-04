@@ -73,7 +73,7 @@ class MensagemJson(BaseModel):
     texto: str = Field(min_length=1, max_length=MAX_TEXTO)
 
 
-def _pareamento(p: Pareamento) -> dict:
+def pareamento_json(p: Pareamento) -> dict:
     return {
         "pessoa_id": p.pessoa_id,
         "chat_id": p.chat_id,
@@ -87,39 +87,40 @@ def _mensagem(m: Mensagem) -> dict:
     return {"id": m.id, "direcao": m.direcao.value, "texto": m.texto, "criada_em": m.criada_em.isoformat()}
 
 
+def da_pareada(chamar):
+    """Pessoa sem chat pareado (ou que não existe mais) é 404: o mensageiro só fala com quem pareou."""
+    try:
+        return chamar()
+    except PessoaSemPareamento:
+        raise HTTPException(404, "Pessoa sem chat pareado", headers=SEM_CACHE) from None
+
+
 def criar_router_mensageiro(servico: MensageiroService) -> APIRouter:
     """Rotas de todas as pessoas (como a fila do worker): a pessoa vem do pareamento do chat, nunca da pessoa da
     requisição. Escritas exigem também o Content-Type JSON (`/interno` fica fora da proteção do app)."""
     router = APIRouter(prefix=PREFIXO, include_in_schema=False, dependencies=[Depends(exigir_mensageiro)])
     escrita = [Depends(exigir_json)]
 
-    def da_pareada(chamar):
-        """Pessoa sem chat pareado (ou que não existe mais) é 404: o mensageiro só fala com quem pareou."""
-        try:
-            return chamar()
-        except PessoaSemPareamento:
-            raise HTTPException(404, "Pessoa sem chat pareado", headers=SEM_CACHE) from None
-
     @router.post("/pareamentos", dependencies=escrita)
     def parear(corpo: PareamentoJson) -> dict:
         pareamento = servico.parear(corpo.codigo, corpo.chat_id)
         if pareamento is None:
             raise HTTPException(404, "Código inválido ou vencido", headers=SEM_CACHE)
-        return _pareamento(pareamento)
+        return pareamento_json(pareamento)
 
     @router.get("/chats/{chat_id}")
     def do_chat(chat_id: int) -> dict:
         pareamento = servico.do_chat(chat_id)
         if pareamento is None:
             raise HTTPException(404, "Chat não pareado", headers=SEM_CACHE)
-        return _pareamento(pareamento)
+        return pareamento_json(pareamento)
 
     @router.put("/chats/{chat_id}/aviso", dependencies=escrita)
     def definir_aviso(chat_id: int, corpo: AvisoJson) -> dict:
         pareamento = servico.definir_aviso(chat_id, corpo.ativo)
         if pareamento is None:
             raise HTTPException(404, "Chat não pareado", headers=SEM_CACHE)
-        return _pareamento(pareamento)
+        return pareamento_json(pareamento)
 
     @router.delete("/chats/{chat_id}", status_code=204, dependencies=escrita)
     def desparear(chat_id: int) -> Response:
