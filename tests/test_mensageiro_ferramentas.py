@@ -383,6 +383,24 @@ class ColetaTest(FerramentasBase):
         self.assertIsNotNone(self.m.vagas[2].obter("https://exemplo.test/c2"))
         self.assertIsNone(self.m.vagas[1].obter("https://exemplo.test/c2"))
 
+    def test_segue_rodando_ate_gravar_a_ultima_depois_do_lote_da_ia(self):
+        """O pós-coleta (lote da IA de cada pessoa) faz parte da coleta: quem pergunta no meio dele vê `rodando`,
+        nunca "parou" com a `ultima` velha."""
+        coleta = self.m.app.state.ferramentas_mensageiro.coleta.coleta
+        vistos = []
+        original = coleta.ao_terminar
+
+        def ao_terminar(da_pessoa):
+            vistos.append((coleta.rodando, coleta.ultima))
+            return original(da_pessoa)
+
+        coleta.ao_terminar = ao_terminar
+        self.cliente.soltar.set()
+        coleta.coletar()
+        self.assertEqual(vistos, [(True, None), (True, None)])
+        self.assertFalse(coleta.rodando)
+        self.assertIsNotNone(coleta.ultima)
+
     def test_estado_ve_a_coleta_da_tela(self):
         self.cliente.soltar.set()
         self.assertEqual(self.api.post("/coletas", headers={"Content-Type": "application/json", "X-Person-Id": "2"}).status_code, 200)
@@ -536,8 +554,10 @@ class NotaMinimaEEstadoTest(FerramentasBase):
         for corpo in ({"estado": [1]}, {"estado": "x"}, {"estado": grande}, {"estado": {"t": "a\x00b"}}, {}):
             with self.subTest(corpo=str(corpo)[:40]):
                 self.assertEqual(self.chamar(2, "PUT", "/estado", corpo).status_code, 422)
-        r = self.api.put(f"{P}/2/estado", headers=ESCRITA, content=b'{"estado": {"n": NaN}}')
-        self.assertEqual(r.status_code, 422)
+        for bruto in (b'{"estado": {"n": NaN}}', b'{"estado": {"t": "\\ud83d"}}'):  # NaN; surrogate solto
+            with self.subTest(bruto=bruto):
+                r = self.api.put(f"{P}/2/estado", headers=ESCRITA, content=bruto)
+                self.assertEqual(r.status_code, 422)
         self.assertEqual(self.ok(self.chamar(2, "GET", "/estado")), {"estado": {}})
 
 

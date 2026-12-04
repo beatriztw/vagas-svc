@@ -232,10 +232,13 @@ def validar_estado(estado) -> dict:
     if not isinstance(estado, dict):
         raise DadoInvalido("estado tem que ser um objeto JSON")
     try:
-        texto = json.dumps(estado, ensure_ascii=False, allow_nan=False)
+        tamanho = len(json.dumps(estado, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    except UnicodeEncodeError:
+        # Surrogate solto ("\ud83d", emoji cortado no meio): o JSON aceita, o UTF-8 e o jsonb não.
+        raise DadoInvalido("estado tem texto que não é UTF-8 válido") from None
     except (ValueError, TypeError, RecursionError):
         raise DadoInvalido("estado tem que ser JSON sem NaN nem Infinity") from None
-    if len(texto.encode("utf-8")) > MAX_ESTADO_BYTES:
+    if tamanho > MAX_ESTADO_BYTES:
         raise DadoInvalido(f"estado passa de {MAX_ESTADO_BYTES} bytes")
     if not _sem_nul(estado):
         raise DadoInvalido("estado não pode ter o caractere NUL")
