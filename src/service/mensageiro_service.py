@@ -5,6 +5,7 @@ prompt), e a lista é a mesma da tela (`HistoricoService.visiveis`: filtro do pe
 nunca fala de uma vaga que a pessoa não veria ou com uma nota diferente da tela.
 """
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -39,6 +40,8 @@ MAX_VAGAS_POR_AVISO = 10
 MAX_VAGAS_NO_RESUMO = 10
 MAX_URLS_POR_REGISTRO = 100
 MAX_MENSAGENS_LIDAS = 50
+# Teto da memória de trabalho do bot (`estado`), em bytes do JSON em UTF-8.
+MAX_ESTADO_BYTES = 64 * 1024
 
 
 class PessoaSemPareamento(Exception):
@@ -109,6 +112,20 @@ class MensageiroService:
     def _pareada(self, pessoa_id: int) -> Pareamento:
         pareamento = self.repositorio.da_pessoa(pessoa_id)
         if pareamento is None or pessoa_id not in self._pessoas.listar():
+            raise PessoaSemPareamento()
+        return pareamento
+
+    def contexto_da_pareada(self, pessoa_id: int) -> "ContextoPessoa":
+        """Os repositórios e serviços da pessoa (os mesmos da tela), só se ela tem chat pareado."""
+        self._pareada(pessoa_id)
+        return self._contexto_de(pessoa_id)
+
+    def definir_nota_minima(self, pessoa_id: int, nota_minima: int) -> Pareamento:
+        self._pareada(pessoa_id)
+        if isinstance(nota_minima, bool) or not isinstance(nota_minima, int) or not 0 <= nota_minima <= 100:
+            raise DadoInvalido("nota_minima tem que ser um inteiro de 0 a 100")
+        pareamento = self.repositorio.definir_nota_minima(pessoa_id, nota_minima)
+        if pareamento is None:  # desfeito entre a leitura e a gravação
             raise PessoaSemPareamento()
         return pareamento
 
@@ -185,3 +202,44 @@ class MensageiroService:
     def mensagens(self, pessoa_id: int, limite: int) -> list[Mensagem]:
         self._pareada(pessoa_id)
         return self.repositorio.mensagens(pessoa_id, max(0, min(limite, MAX_MENSAGENS_LIDAS)))
+
+    # --- Memória de trabalho do bot -----------------------------------------------------------
+
+    def estado(self, pessoa_id: int) -> dict:
+        """O que o bot guardou para a pessoa (lista numerada, ação esperando confirmação...); `{}` se nada."""
+        self._pareada(pessoa_id)
+        return self.repositorio.obter_estado(pessoa_id) or {}
+
+    def gravar_estado(self, pessoa_id: int, estado: dict) -> dict:
+        self._pareada(pessoa_id)
+        self.repositorio.gravar_estado(pessoa_id, validar_estado(estado))
+        return estado
+
+
+def _sem_nul(valor) -> bool:
+    """O jsonb do Postgres não guarda \\u0000 em texto: isso seria 500 em vez de 422."""
+    if isinstance(valor, str):
+        return "\x00" not in valor
+    if isinstance(valor, dict):
+        return all(_sem_nul(k) and _sem_nul(v) for k, v in valor.items())
+    if isinstance(valor, list):
+        return all(_sem_nul(v) for v in valor)
+    return True
+
+
+def validar_estado(estado) -> dict:
+    """Objeto JSON de até MAX_ESTADO_BYTES, sem NaN/Infinity e sem NUL (o jsonb recusa os dois)."""
+    if not isinstance(estado, dict):
+        raise DadoInvalido("estado tem que ser um objeto JSON")
+    try:
+        tamanho = len(json.dumps(estado, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    except UnicodeEncodeError:
+        # Surrogate solto ("\ud83d", emoji cortado no meio): o JSON aceita, o UTF-8 e o jsonb não.
+        raise DadoInvalido("estado tem texto que não é UTF-8 válido") from None
+    except (ValueError, TypeError, RecursionError):
+        raise DadoInvalido("estado tem que ser JSON sem NaN nem Infinity") from None
+    if tamanho > MAX_ESTADO_BYTES:
+        raise DadoInvalido(f"estado passa de {MAX_ESTADO_BYTES} bytes")
+    if not _sem_nul(estado):
+        raise DadoInvalido("estado não pode ter o caractere NUL")
+    return estado

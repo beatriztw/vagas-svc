@@ -3,3 +3,7 @@ boto3>=1.43.103
 psycopg[binary,pool]>=3.3.6
 tzdata>=2025.2
 fpdf2>=2.8.3
+# O opentelemetry 1.46 mudou `get_logger` e a telemetria do fastapi 0.165 quebra toda requisição (TypeError, 500).
+# Tirar a trava quando sair um fastapi compatível.
+opentelemetry-api<1.46
+opentelemetry-sdk<1.46

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src.model.curriculo import Curriculo
 from src.model.erros import DadoInvalido
 from src.model.pedido_ia import (
     ERRO_SEM_BASE,
@@ -37,7 +38,7 @@ from src.repository.base import (
     VagaEncontradaRepository,
 )
 from src.repository.candidatura import validar_vaga_url
-from src.repository.pedido_ia import PedidoIARepository, validar_faixa, validar_tipo
+from src.repository.pedido_ia import PedidoIARepository, id_possivel, validar_faixa, validar_tipo
 from src.repository.trava import ColetaEmAndamento, TravaColeta, TravaColetaMemoria
 from src.service.detalhe_service import DetalheService
 from src.service.metricas_ia import maior_versao
@@ -325,6 +326,15 @@ class PedidoIAService:
 
     def obter(self, id: int) -> PedidoIA | None:
         return self.pedidos.obter(id)
+
+    def adaptado_do_pedido(self, id: int) -> tuple[PedidoIA | None, Curriculo | None]:
+        """(pedido, currículo adaptado) de um pedido de currículo pronto da pessoa; o currículo é None se o
+        pedido não existe para ela, não é de currículo ou ainda não terminou. O download da tela e o do
+        mensageiro saem daqui."""
+        p = self.pedidos.obter(id) if id_possivel(id) else None
+        if p is not None and p.tipo == TipoPedidoIA.CURRICULO and p.estado == EstadoPedidoIA.PRONTO and p.curriculo_id:
+            return p, self.curriculos.obter(p.curriculo_id)
+        return p, None
 
     def ultimos(self, vaga_url: str) -> dict[str, PedidoIA | None]:
         """O último pedido de cada tipo da vaga (None se nunca pediu); as chaves são os valores do tipo."""

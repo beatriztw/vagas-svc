@@ -1,3 +1,4 @@
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -31,6 +32,12 @@ class PerfilBuscaRepository(ABC):
     @abstractmethod
     def salvar(self, perfil: Perfil) -> None:
         """Grava por cima do perfil existente da pessoa (upsert da linha dela)."""
+
+    @abstractmethod
+    def atualizar(self, mudar: Callable[[Perfil | None], Perfil]) -> tuple[Perfil | None, Perfil]:
+        """Lê o perfil, aplica `mudar` e grava o resultado (validado) sob a trava da pessoa: duas mudanças
+        juntas não se atropelam, a segunda lê o que a primeira gravou. Devolve (antes, depois). Se `mudar`
+        levantar, nada é gravado."""
 
 
 class CurriculoRepository(ABC):
@@ -404,13 +411,24 @@ class PerfilBuscaRepositoryMemoria(PerfilBuscaRepository):
     def __init__(self, pessoa_id: int, compartilhado: "PerfilBuscaRepositoryMemoria | None" = None) -> None:
         self._pessoa_id = pessoa_id
         self._perfis: dict[int, Perfil] = compartilhado._perfis if compartilhado is not None else {}
+        # Uma trava para o "banco" inteiro, como a linha da pessoa travada no Postgres.
+        self._trava: threading.Lock = compartilhado._trava if compartilhado is not None else threading.Lock()
 
     def obter(self) -> Perfil | None:
         perfil = self._perfis.get(self._pessoa_id)
         return normalizar_perfil(perfil) if perfil else None
 
     def salvar(self, perfil: Perfil) -> None:
-        self._perfis[self._pessoa_id] = validar_perfil(perfil)
+        perfil = validar_perfil(perfil)
+        with self._trava:
+            self._perfis[self._pessoa_id] = perfil
+
+    def atualizar(self, mudar: Callable[[Perfil | None], Perfil]) -> tuple[Perfil | None, Perfil]:
+        with self._trava:
+            antes = self.obter()
+            depois = validar_perfil(mudar(antes))
+            self._perfis[self._pessoa_id] = depois
+            return antes, normalizar_perfil(depois)
 
 
 @dataclass

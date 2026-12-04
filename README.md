@@ -349,6 +349,50 @@ e a conversa, e entrega ao mensageiro, pelas rotas `/interno/mensageiro/*`, o qu
 | `GET /interno/mensageiro/pessoas/{id}/resumo` | contagens (`nao_vistas`, `avaliadas`, `acima_do_corte`) e as 10 melhores não vistas |
 | `GET/POST /interno/mensageiro/pessoas/{id}/mensagens` | lê (`?limite=` até 50) e grava `{direcao: entrada\|saida, texto}` |
 
+### Ferramentas do bot
+
+O agente do Telegram (PR do claude-pi) faz pelo chat o que a pessoa faz na tela. As rotas ficam em
+`/interno/mensageiro/pessoas/{pessoa_id}/...`; o `pessoa_id` é o do pareamento do chat (`GET .../chats/{chat_id}`),
+e pessoa sem chat pareado é `404 {"detail": "Pessoa sem chat pareado"}`. Cada rota chama o mesmo serviço que a tela
+(lista, nota da IA, detalhe, candidaturas, perfil): nenhuma regra nova. Vaga, pedido ou candidatura que não é da pessoa
+é `404` (`Vaga não encontrada`, `Pedido não encontrado`, `Candidatura não encontrada`), nunca o da outra; `DadoInvalido`
+é `422`. Datas em ISO 8601 com fuso. `VagaResumo` = `{url, titulo, empresa, plataforma, local, remoto, publicada_em,
+primeira_vez_em, vista, salva, expirada, nota, faixa, candidatura: {id, status}|null}` (nota e faixa da tela).
+
+| Método e caminho (depois de `/pessoas/{id}`) | O que faz |
+|---|---|
+| `GET /vagas` | `?busca=&so_novas=&faixa=alta\|média\|baixa&salvas=&limite=1-20&deslocamento=`: `{total, vagas: [VagaResumo]}` na ordem da tela; `salvas=true` é a aba "Salvas" (ignora novas e faixa) |
+| `GET /vagas/detalhe?url=` | `VagaResumo` + `descricao` (até 6000), `requisitos`, `salario`, `beneficios`, `subtitulo`; busca no provider o que faltar, como a tela |
+| `GET /vagas/ia?url=` | último pedido de cada tipo (`compatibilidade` com `resultado`, `curriculo` com `curriculo_id`) e o `rotulo` |
+| `POST /vagas/salva` | `{url, salvar}`: `204` |
+| `POST /vagas/vistas` | `{urls}` (1–50): `{marcadas}` (URL de outra pessoa não conta) |
+| `POST /vagas/encerrada` | `{url}`: `204`, sem volta (o botão "Encerrada") |
+| `PUT /vagas/rotulo` | `{url, faixa: alta\|média\|baixa\|null}`: `{faixa}` |
+| `POST /vagas/ia` | `{url, tipo: compatibilidade\|curriculo}`: `202 {pedido_id, estado, criado}`; sem base `422` |
+| `GET /pedidos-ia/{id}` | `{id, tipo, estado, vaga_url, nota, faixa, curriculo_id, erro}` |
+| `GET /pedidos-ia/{id}/curriculo.pdf` | o PDF da tela, `filename="curriculo-<id>.pdf"`; `404` se não é currículo pronto da pessoa |
+| `GET /ia/lote` | `{pausado, restante_hoje, avaliadas, na_fila, sem_nota}` |
+| `POST /ia/lote/pausar`, `POST /ia/lote/retomar` | o mesmo corpo do `GET /ia/lote`, depois de pausar ou retomar |
+| `POST /coletas` | `202 {iniciada: true}`: a coleta de todas as pessoas (a mesma da tela e do agendador) em segundo plano; `409` se já há uma |
+| `GET /coletas/estado` | `{rodando, ultima: {terminada_em, novas (da pessoa), termos_com_erro}\|null}` (deste processo, desde a subida) |
+| `GET /candidaturas` | `?status=`: `{candidaturas: [{id, vaga_url, titulo, empresa, status, status_rotulo, aplicada_em, atualizada_em}]}` |
+| `POST /candidaturas` | `{url}`: `201` com a candidatura; `409` se já existe |
+| `PATCH /candidaturas/{id}` | `{status}`: a candidatura |
+| `DELETE /candidaturas/{id}` | `204` |
+| `GET /perfil` | `{perfil}` no formato do `GET /perfil` (ou `null`) |
+| `PATCH /perfil` | `{adicionar: {campo: [..]}, remover: {campo: [..]}, definir: {campo: valor}, simular}`: `{antes, depois, salvo}` (ver abaixo) |
+| `GET /curriculos` | `{base: {id, titulo, criado_em}\|null, adaptados: [{id, titulo, vaga_url, criado_em, pedido_id}]}` (sem o conteúdo) |
+| `PUT /aviso/nota-minima` | `{nota_minima: 0-100}`: o pareamento |
+| `GET /estado`, `PUT /estado` | `{estado: {...}}`: memória de trabalho do bot (objeto JSON até 64 KB; `{}` se nada); parear e desparear a apagam |
+
+`PATCH /perfil`: listas em `adicionar`/`remover` são `termos, excluir, modalidades, localidades, plataformas, niveis,
+skills`; `definir` aceita `publicada_desde_dias, ocultar_candidatadas, salario_minimo, salario_minimo_usd` (`null` limpa
+os opcionais). Itens são comparados por palavra (`python` = `Python`, `frontend` = `Front-end`, `Java` ≠ `JavaScript`;
+`hibrido` = `Híbrido`): adicionar o que já está não repete, remover o que não está é `422`. A validação é a do
+`PUT /perfil` (`validar_perfil`). `simular=true` devolve a prévia sem gravar; sem ele, o perfil é relido e gravado sob a
+trava da linha da pessoa (o `PUT /perfil` usa a mesma), então uma mudança feita na tela entre a prévia e a confirmação
+não se perde. A tabela `estado_mensageiro` vem da migration `019_mensageiro_estado.sql`.
+
 Todas exigem `Authorization: Bearer` com o token de `VAGAS_MENSAGEIRO_TOKEN_FILE` (ou `VAGAS_MENSAGEIRO_TOKEN`),
 diferente do token do worker de IA; sem token configurado, `503`. Escritas exigem `Content-Type: application/json`.
 Rota de pessoa sem chat pareado é `404`. O servidor não loga chat_id, código nem texto: só o id da pessoa.

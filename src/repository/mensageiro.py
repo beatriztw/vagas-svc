@@ -5,6 +5,7 @@ método recebe a pessoa explicitamente. Quem chama (o `MensageiroService`) só p
 pareamento ou da requisição, nunca de corpo vindo do Telegram.
 """
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -49,6 +50,18 @@ class MensageiroRepository(ABC):
     def definir_aviso(self, chat_id: int, ativo: bool) -> Pareamento | None: ...
 
     @abstractmethod
+    def definir_nota_minima(self, pessoa_id: int, nota_minima: int) -> Pareamento | None:
+        """Troca o corte dos avisos da pessoa. None se ela não está pareada."""
+
+    @abstractmethod
+    def obter_estado(self, pessoa_id: int) -> dict | None:
+        """A memória de trabalho do bot para a pessoa (objeto JSON); None se nunca gravada."""
+
+    @abstractmethod
+    def gravar_estado(self, pessoa_id: int, estado: dict) -> None:
+        """Troca a memória de trabalho inteira (já validada pelo serviço). Parear e desparear a apagam."""
+
+    @abstractmethod
     def avisadas(self, pessoa_id: int) -> set[str]:
         """URLs de vaga que o mensageiro já tratou (enviadas ou silenciadas)."""
 
@@ -73,6 +86,7 @@ class MensageiroRepositoryMemoria(MensageiroRepository):
         self._pareamentos: dict[int, Pareamento] = {}
         self._avisos: dict[tuple[int, str], EstadoAviso] = {}
         self._mensagens: list[Mensagem] = []
+        self._estados: dict[int, dict] = {}
         self._ultimo_id = 0
 
     def gravar_codigo(self, pessoa_id: int, codigo_hash: str, expira_em: datetime) -> None:
@@ -90,6 +104,7 @@ class MensageiroRepositoryMemoria(MensageiroRepository):
                 del self._pareamentos[pessoa_id]
         pareamento = Pareamento(dono, chat_id, agora)
         self._pareamentos[dono] = pareamento
+        self._estados.pop(dono, None)
         return pareamento
 
     def do_chat(self, chat_id: int) -> Pareamento | None:
@@ -103,6 +118,7 @@ class MensageiroRepositoryMemoria(MensageiroRepository):
 
     def desparear_pessoa(self, pessoa_id: int) -> bool:
         self._codigos.pop(pessoa_id, None)
+        self._estados.pop(pessoa_id, None)
         return self._pareamentos.pop(pessoa_id, None) is not None
 
     def definir_aviso(self, chat_id: int, ativo: bool) -> Pareamento | None:
@@ -112,6 +128,22 @@ class MensageiroRepositoryMemoria(MensageiroRepository):
         novo = Pareamento(atual.pessoa_id, atual.chat_id, atual.pareado_em, ativo, atual.nota_minima)
         self._pareamentos[atual.pessoa_id] = novo
         return novo
+
+    def definir_nota_minima(self, pessoa_id: int, nota_minima: int) -> Pareamento | None:
+        atual = self._pareamentos.get(pessoa_id)
+        if atual is None:
+            return None
+        novo = Pareamento(atual.pessoa_id, atual.chat_id, atual.pareado_em, atual.aviso_ativo, nota_minima)
+        self._pareamentos[pessoa_id] = novo
+        return novo
+
+    def obter_estado(self, pessoa_id: int) -> dict | None:
+        estado = self._estados.get(pessoa_id)
+        # Cópia por JSON, como o jsonb: quem lê não mexe no que ficou gravado.
+        return json.loads(json.dumps(estado)) if estado is not None else None
+
+    def gravar_estado(self, pessoa_id: int, estado: dict) -> None:
+        self._estados[pessoa_id] = json.loads(json.dumps(estado))
 
     def avisadas(self, pessoa_id: int) -> set[str]:
         return {url for (p, url) in self._avisos if p == pessoa_id}

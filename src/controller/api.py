@@ -21,8 +21,10 @@ from src.controller.candidaturas import criar_router_candidaturas
 from src.controller.contexto_pessoa import ContextoPessoa
 from src.controller.ia_metricas import criar_router_ia_metricas
 from src.controller.mensageiro import criar_router_mensageiro
+from src.controller.mensageiro_ferramentas import criar_router_mensageiro_ferramentas
 from src.controller.perfil_providers import criar_router_perfil_providers
 from src.controller.pedidos_ia import criar_router_pedidos_ia
+from src.controller.perfil_json import PerfilJson
 from src.controller.pessoa_selecionada import criar_pessoa_da_requisicao
 from src.controller.seguranca_json import exigir_json_mesma_origem
 from src.controller.tela import criar_router_tela
@@ -35,15 +37,11 @@ from src.controller.tela_telegram import criar_router_tela_telegram
 from src.controller.tela_seguranca import DIRETORIO_STATIC, caminho_da_tela, eh_htmx, templates
 from src.model.curriculo import Curriculo
 from src.model.erros import DadoInvalido
-from src.model.perfil import Perfil
-from src.model.vaga import Modalidade, Nivel
 from src.model.vaga_encontrada import VagaEncontrada
 from src.model.vaga_externa import VagaExterna
 from src.repository.base import (
     MAX_DESLOCAMENTO_VAGAS,
     MAX_LIMITE_VAGAS,
-    MAX_PUBLICADA_DESDE_DIAS,
-    MAX_SALARIO_MINIMO,
     MAX_TAMANHO_BUSCA,
     CurriculoRepository,
     PerfilBuscaRepository,
@@ -64,6 +62,7 @@ from src.service.candidatura_service import CandidaturaService
 from src.service.coleta_service import ColetaDaPessoa, ColetaService, RepositoriosDaPessoa
 from src.service.detalhe_service import DetalheService
 from src.service.historico_service import HistoricoService
+from src.service.mensageiro_ferramentas import ColetaEmSegundoPlano, FerramentasMensageiro
 from src.service.mensageiro_service import MensageiroService
 from src.service.pedido_ia_service import FabricasPorPessoa, PedidoIAService
 from src.service.providers_pessoa import (
@@ -81,29 +80,6 @@ from src.service.recomendacao_service import RecomendacaoService
 # A pessoa de uma requisição sem cabeçalho `X-Person-Id` nem cookie do seletor (a dona dos dados de antes da
 # migration 013), e a dos repositórios em memória que não recebem uma fábrica por pessoa (testes).
 PESSOA_PADRAO = 1
-
-
-class PerfilJson(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    termos: list[str] = []
-    excluir: list[str] = []
-    modalidades: list[Modalidade] = []
-    localidades: list[str] = []
-    plataformas: list[str] = []
-    niveis: list[Nivel] = []
-    skills: list[str] = []
-    publicada_desde_dias: int | None = Field(default=None, gt=0, le=MAX_PUBLICADA_DESDE_DIAS)
-    ocultar_candidatadas: bool = True
-    salario_minimo: int | None = Field(default=None, gt=0, le=MAX_SALARIO_MINIMO)
-    salario_minimo_usd: StrictInt | None = Field(default=None, gt=0, le=MAX_SALARIO_MINIMO)
-
-    @classmethod
-    def de(cls, perfil: Perfil) -> "PerfilJson":
-        return cls(**vars(perfil))
-
-    def para_perfil(self) -> Perfil:
-        return Perfil(**self.model_dump())
 
 
 class CurriculoJson(BaseModel):
@@ -414,6 +390,10 @@ def criar_app(
         )
     app.state.mensageiro = MensageiroService(mensageiro, pessoas, contexto_de)
     app.include_router(criar_router_mensageiro(app.state.mensageiro))
+    # As ferramentas do bot (listar, salvar, pedir IA, coletar, candidaturas, perfil...): os mesmos serviços da tela,
+    # com o contexto da pessoa pareada. A coleta é a MESMA da tela e do agendador (mesma trava), em segundo plano.
+    app.state.ferramentas_mensageiro = FerramentasMensageiro(app.state.mensageiro, ColetaEmSegundoPlano(coleta))
+    app.include_router(criar_router_mensageiro_ferramentas(app.state.ferramentas_mensageiro, app.state.mensageiro))
 
     def erro_da_tela(request: Request, mensagem: str, status: int):
         """A tela troca HTML: o erro volta como HTML, não como JSON."""

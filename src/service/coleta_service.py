@@ -1,7 +1,8 @@
 import logging
+import threading
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 
 from src.client.base import palavras, radical
 from src.model.erros import DadoInvalido
@@ -84,6 +85,12 @@ class ResultadoColeta:
         return ColetaDaPessoa(pessoa_id, [], self.providers)
 
 
+@dataclass(frozen=True)
+class UltimaColeta:
+    terminada_em: datetime
+    resultado: ResultadoColeta
+
+
 @dataclass
 class RepositoriosDaPessoa:
     """Os repositórios de UMA pessoa. Na produção são `_PorChamada`: cada chamada pega a própria conexão do pool.
@@ -129,6 +136,7 @@ class ColetaService:
         trava: TravaColeta | None = None,
         ao_terminar: Callable[[ColetaDaPessoa], object] | None = None,
         buscas: ProvidersDaPessoa | None = None,
+        relogio: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
         self.recomendacao = recomendacao
         # Os providers de cada pessoa. Sem isto (testes), todas usam os da `recomendacao` (o ambiente).
@@ -143,6 +151,11 @@ class ColetaService:
         # Roda depois da coleta, uma vez por pessoa coletada sem falha (ex.: enfileirar o lote da IA dela).
         # Falha aqui só vai para o log, com o id: a coleta já gravou e não pode virar erro por causa disso.
         self.ao_terminar = ao_terminar
+        self._relogio = relogio
+        # Estado para quem pergunta "tem coleta rodando?" e "como foi a última?" (o mensageiro): só deste processo.
+        self._estado_lock = threading.Lock()
+        self._em_andamento = 0
+        self._ultima: UltimaColeta | None = None
 
     @classmethod
     def de_uma_pessoa(
@@ -163,21 +176,53 @@ class ColetaService:
             ao_terminar,
         )
 
-    def coletar(self, hoje: date | None = None) -> ResultadoColeta:
+    def coletar(self, hoje: date | None = None, ao_comecar: Callable[[], object] | None = None) -> ResultadoColeta:
         """Uma coleta por vez: com outra em andamento levanta `ColetaEmAndamento` sem esperar.
 
-        Todas as pessoas rodam dentro da MESMA trava, uma depois da outra."""
+        Todas as pessoas rodam dentro da MESMA trava, uma depois da outra. `ao_comecar` roda logo depois de
+        pegar a trava (quem dispara em segundo plano sabe que a coleta começou e não esbarrou em outra)."""
         with self.trava.segurar():
-            resultado = self._coletar(hoje)
-        if self.ao_terminar is not None:
-            for da_pessoa in resultado.pessoas:
-                if da_pessoa.falhou:
-                    continue
-                try:
-                    self.ao_terminar(da_pessoa)
-                except Exception as e:  # noqa: BLE001 - o pós-coleta nunca derruba a coleta
-                    log.warning("pós-coleta da pessoa %s falhou: %s", da_pessoa.pessoa_id, type(e).__name__)
+            self._mudar_estado(+1)
+            try:
+                if ao_comecar is not None:
+                    ao_comecar()
+                resultado = self._coletar(hoje)
+            except BaseException:
+                self._mudar_estado(-1)
+                raise
+        try:
+            if self.ao_terminar is not None:
+                for da_pessoa in resultado.pessoas:
+                    if da_pessoa.falhou:
+                        continue
+                    try:
+                        self.ao_terminar(da_pessoa)
+                    except Exception as e:  # noqa: BLE001 - o pós-coleta nunca derruba a coleta
+                        log.warning("pós-coleta da pessoa %s falhou: %s", da_pessoa.pessoa_id, type(e).__name__)
+        finally:
+            # A última e o fim juntos, depois do pós-coleta: quem pergunta nunca vê "parou" com a última velha.
+            self._mudar_estado(-1, UltimaColeta(self._relogio(), resultado))
         return resultado
+
+    def _mudar_estado(self, delta: int, ultima: "UltimaColeta | None" = None) -> None:
+        with self._estado_lock:
+            self._em_andamento += delta
+            if ultima is not None:
+                self._ultima = ultima
+
+    @property
+    def rodando(self) -> bool:
+        """Há uma coleta deste processo (API, tela, agendador) em andamento, do momento em que pega a trava até
+        o fim do pós-coleta (lote da IA). Contador: a coleta seguinte pode pegar a trava enquanto a anterior ainda
+        enfileira o lote. A da CLI (outro processo) não aparece aqui."""
+        with self._estado_lock:
+            return self._em_andamento > 0
+
+    @property
+    def ultima(self) -> "UltimaColeta | None":
+        """A última coleta deste processo que terminou sem erro; None desde a subida da app."""
+        with self._estado_lock:
+            return self._ultima
 
     def _busca_da_pessoa(self, pessoa_id: int) -> tuple[Hashable, BuscaService]:
         """Os providers da pessoa e a chave que os identifica no cache: `PROVIDERS_DO_AMBIENTE` quando vale o
