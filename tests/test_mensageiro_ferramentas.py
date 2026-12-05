@@ -132,7 +132,7 @@ class ListaDeVagasTest(FerramentasBase):
         self.assertEqual(
             set(por_url[URL_X]),
             {"url", "titulo", "empresa", "plataforma", "local", "remoto", "publicada_em", "primeira_vez_em", "vista",
-             "salva", "expirada", "nota", "faixa", "candidatura"},
+             "salva", "expirada", "nota", "faixa", "candidatura", "salario", "motivo"},
         )
         self.assertEqual([(v["titulo"], v["nota"], v["candidatura"]) for v in um["vagas"]], [("Analista Um", 20, None)])
 

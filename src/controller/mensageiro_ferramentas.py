@@ -12,13 +12,22 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from src.controller.candidaturas import exigir_json
-from src.controller.mensageiro import PREFIXO, SEM_CACHE, da_pareada, exigir_mensageiro, pareamento_json
+from src.controller.mensageiro import (
+    PREFIXO,
+    SEM_CACHE,
+    da_pareada,
+    exigir_mensageiro,
+    pareamento_json,
+    timer_json,
+)
 from src.controller.perfil_json import PerfilJson
 from src.model.candidatura import StatusCandidatura
 from src.model.perfil import Perfil
 from src.repository.base import MAX_DESLOCAMENTO_VAGAS, MAX_ITENS_POR_LISTA, MAX_SALARIO_MINIMO, MAX_TAMANHO_BUSCA
 from src.service.curriculo_pdf import gerar_pdf
 from src.service.mensageiro_ferramentas import (
+    DIAS_PARADA_PADRAO,
+    MAX_DIAS_PARADA,
     MAX_VAGAS_POR_LISTA,
     FerramentasMensageiro,
     JaExiste,
@@ -91,6 +100,13 @@ class NotaMinimaJson(_Corpo):
 
 class EstadoJson(_Corpo):
     estado: dict[str, Any]
+
+
+class NovoTimerJson(_Corpo):
+    # tipo e vence_em (ISO 8601 com fuso) conferidos no serviço; `dados` é do bot (objeto JSON até 8 KB).
+    tipo: str
+    vence_em: str
+    dados: dict[str, Any]
 
 
 def _perfil(perfil: Perfil | None) -> dict | None:
@@ -207,6 +223,10 @@ def criar_router_mensageiro_ferramentas(servico: FerramentasMensageiro, mensagei
     def candidaturas(pessoa_id: int, status: str | None = None) -> dict:
         return {"candidaturas": executar(lambda: servico.candidaturas(pessoa_id, status))}
 
+    @router.get("/candidaturas/paradas")
+    def candidaturas_paradas(pessoa_id: int, dias: int = Query(DIAS_PARADA_PADRAO, ge=1, le=MAX_DIAS_PARADA)) -> dict:
+        return {"candidaturas": executar(lambda: servico.candidaturas_paradas(pessoa_id, dias))}
+
     @router.post("/candidaturas", status_code=201, dependencies=escrita)
     def marcar_aplicada(pessoa_id: int, corpo: UrlJson) -> dict:
         return executar(lambda: servico.marcar_aplicada(pessoa_id, corpo.url))
@@ -250,6 +270,20 @@ def criar_router_mensageiro_ferramentas(servico: FerramentasMensageiro, mensagei
     @router.put("/aviso/nota-minima", dependencies=escrita)
     def nota_minima(pessoa_id: int, corpo: NotaMinimaJson) -> dict:
         return pareamento_json(executar(lambda: mensageiro.definir_nota_minima(pessoa_id, corpo.nota_minima)))
+
+    @router.get("/timers")
+    def timers(pessoa_id: int, tipo: str | None = None) -> dict:
+        return {"timers": [timer_json(t) for t in executar(lambda: mensageiro.timers(pessoa_id, tipo))]}
+
+    @router.post("/timers", status_code=201, dependencies=escrita)
+    def criar_timer(pessoa_id: int, corpo: NovoTimerJson) -> dict:
+        return timer_json(executar(lambda: mensageiro.criar_timer(pessoa_id, corpo.tipo, corpo.vence_em, corpo.dados)))
+
+    @router.delete("/timers/{timer_id}", status_code=204, dependencies=escrita)
+    def cancelar_timer(pessoa_id: int, timer_id: int) -> Response:
+        if not executar(lambda: mensageiro.cancelar_timer(pessoa_id, timer_id)):
+            raise HTTPException(404, "Timer não encontrado", headers=SEM_CACHE)
+        return _sem_corpo()
 
     @router.get("/estado")
     def estado(pessoa_id: int) -> dict:

@@ -259,6 +259,26 @@ class PedidoIARepositoryPostgres(PedidoIARepository):
             )
             return {url: NotaIA(nota, Faixa(faixa)) for url, nota, faixa in cur.fetchall()}
 
+    def resumos_compatibilidade(
+        self, curriculo_base_id: int, prompt_versao: str | None, urls: list[str]
+    ) -> dict[str, str]:
+        if not urls:
+            return {}
+        with self._conn.cursor() as cur:
+            # O mesmo DISTINCT ON de `notas_compatibilidade` (mesmo filtro e ordem), só nas URLs pedidas: o resumo
+            # é do pronto que deu a nota. O tipo do resumo é conferido depois (jsonb pode trazer número ou lista).
+            cur.execute(
+                "SELECT DISTINCT ON (vaga_url) vaga_url, resultado -> 'resumo' FROM pedido_ia "
+                "WHERE pessoa_id = %(pessoa_id)s AND vaga_url = ANY(%(urls)s) "
+                "AND tipo = 'compatibilidade' AND estado = 'pronto' "
+                "AND curriculo_base_id = %(base)s "
+                "AND nota IS NOT NULL AND faixa IS NOT NULL "
+                "AND (%(versao)s::text IS NULL OR prompt_versao = %(versao)s::text) "
+                "ORDER BY vaga_url, id DESC",
+                {"base": curriculo_base_id, "versao": prompt_versao, "pessoa_id": self._pessoa_id, "urls": list(urls)},
+            )
+            return {url: resumo for url, resumo in cur.fetchall() if isinstance(resumo, str)}
+
     def urls_com_erro_desde(self, curriculo_base_id: int, desde: datetime) -> set[str]:
         with self._conn.cursor() as cur:
             cur.execute(

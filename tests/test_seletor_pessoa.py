@@ -660,6 +660,13 @@ EXCECOES = {
     ("PUT", "/interno/mensageiro/pessoas/{pessoa_id}/aviso/nota-minima"),
     ("GET", "/interno/mensageiro/pessoas/{pessoa_id}/estado"),
     ("PUT", "/interno/mensageiro/pessoas/{pessoa_id}/estado"),
+    # Timers do bot: os vencidos são de todas as pessoas pareadas (a pessoa vem do timer); o resto, do pareamento.
+    ("GET", "/interno/mensageiro/timers/vencidos"),
+    ("POST", "/interno/mensageiro/timers/{timer_id}/disparado"),
+    ("GET", "/interno/mensageiro/pessoas/{pessoa_id}/timers"),
+    ("POST", "/interno/mensageiro/pessoas/{pessoa_id}/timers"),
+    ("DELETE", "/interno/mensageiro/pessoas/{pessoa_id}/timers/{timer_id}"),
+    ("GET", "/interno/mensageiro/pessoas/{pessoa_id}/candidaturas/paradas"),
 }
 
 

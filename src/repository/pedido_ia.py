@@ -110,6 +110,13 @@ class PedidoIARepository(ABC):
         `curriculo_base_id` e, se informada, a `prompt_versao`. Uma consulta, para a lista inteira."""
 
     @abstractmethod
+    def resumos_compatibilidade(
+        self, curriculo_base_id: int, prompt_versao: str | None, urls: list[str]
+    ) -> dict[str, str]:
+        """vaga_url -> `resultado.resumo` do MESMO pronto que `notas_compatibilidade` escolhe (mesmo filtro, maior id),
+        só das `urls` pedidas e só quando o resumo é texto. Uma consulta, para a lista inteira."""
+
+    @abstractmethod
     def urls_ativas(self, tipo: TipoPedidoIA | str) -> set[str]:
         """Vagas com pedido pendente ou rodando do tipo."""
 
@@ -392,6 +399,26 @@ class PedidoIARepositoryMemoria(PedidoIARepository):
                 ):
                     notas[p.vaga_url] = NotaIA(p.nota, p.faixa)
             return notas
+
+    def resumos_compatibilidade(
+        self, curriculo_base_id: int, prompt_versao: str | None, urls: list[str]
+    ) -> dict[str, str]:
+        pedidas = set(urls)
+        with self._lock:
+            escolhidos: dict[str, PedidoIA] = {}
+            for p in sorted(self._meus(), key=lambda p: p.id):
+                if (
+                    p.vaga_url in pedidas
+                    and p.tipo == TipoPedidoIA.COMPATIBILIDADE
+                    and p.estado == EstadoPedidoIA.PRONTO
+                    and p.curriculo_base_id == curriculo_base_id
+                    and (prompt_versao is None or p.prompt_versao == prompt_versao)
+                    and p.nota is not None
+                    and p.faixa is not None
+                ):
+                    escolhidos[p.vaga_url] = p
+            resumos = {url: (p.resultado or {}).get("resumo") for url, p in escolhidos.items()}
+            return {url: r for url, r in resumos.items() if isinstance(r, str)}
 
     def urls_ativas(self, tipo: TipoPedidoIA | str) -> set[str]:
         tipo = validar_tipo(tipo)

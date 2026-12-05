@@ -7,14 +7,19 @@ configurado as rotas respondem 503 e a app segue de pé. O servidor não loga ch
 
 import hmac
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from src.controller.candidaturas import exigir_json
-from src.model.mensageiro import MAX_TEXTO, Mensagem, Pareamento
-from src.service.mensageiro_service import MAX_URLS_POR_REGISTRO, MensageiroService, PessoaSemPareamento
+from src.model.mensageiro import MAX_TEXTO, Mensagem, Pareamento, Timer, TimerNaoAtivo
+from src.service.mensageiro_service import (
+    MAX_TIMERS_VENCIDOS,
+    MAX_URLS_POR_REGISTRO,
+    MensageiroService,
+    PessoaSemPareamento,
+)
 
 PREFIXO = "/interno/mensageiro"
 SEM_CACHE = {"Cache-Control": "no-store"}
@@ -71,6 +76,26 @@ class MensagemJson(BaseModel):
 
     direcao: Literal["entrada", "saida"]
     texto: str = Field(min_length=1, max_length=MAX_TEXTO)
+
+
+class DisparadoJson(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Data ISO 8601 com fuso, conferida no serviço (até 90 dias à frente).
+    reagendar_para: str | None = None
+    dados: dict[str, Any] | None = None
+
+
+def timer_json(t: Timer) -> dict:
+    return {
+        "id": t.id,
+        "pessoa_id": t.pessoa_id,
+        "tipo": t.tipo.value,
+        "vence_em": t.vence_em.isoformat(),
+        "dados": t.dados,
+        "estado": t.estado.value,
+        "criado_em": t.criado_em.isoformat(),
+    }
 
 
 def pareamento_json(p: Pareamento) -> dict:
@@ -136,6 +161,22 @@ def criar_router_mensageiro(servico: MensageiroService) -> APIRouter:
     def registrar_avisos(corpo: RegistroAvisosJson) -> Response:
         da_pareada(lambda: servico.registrar_avisos(corpo.pessoa_id, corpo.vaga_urls, corpo.estado))
         return Response(status_code=204, headers=SEM_CACHE)
+
+    @router.get("/timers/vencidos")
+    def timers_vencidos(limite: int = Query(50, ge=1, le=MAX_TIMERS_VENCIDOS)) -> dict:
+        return {
+            "timers": [{**timer_json(t), "chat_id": chat_id} for t, chat_id in servico.timers_vencidos(limite)]
+        }
+
+    @router.post("/timers/{timer_id}/disparado", dependencies=escrita)
+    def timer_disparado(timer_id: int, corpo: DisparadoJson) -> dict:
+        try:
+            timer = servico.disparar_timer(timer_id, corpo.reagendar_para, corpo.dados)
+        except TimerNaoAtivo:
+            raise HTTPException(409, "Timer não está ativo", headers=SEM_CACHE) from None
+        if timer is None:
+            raise HTTPException(404, "Timer não encontrado", headers=SEM_CACHE)
+        return timer_json(timer)
 
     @router.get("/pessoas/{pessoa_id}/resumo")
     def resumo(pessoa_id: int) -> dict:

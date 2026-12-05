@@ -19,6 +19,12 @@ MAX_TEXTO = 4096
 MAX_MENSAGENS_POR_PESSOA = 200
 # chat_id do Telegram cabe em 52 bits; o banco guarda BIGINT.
 MAX_CHAT_ID = 2**63 - 1
+# Timers do bot: teto de ativos por pessoa, tamanho de `dados` (JSON em UTF-8) e prazo máximo.
+MAX_TIMERS_ATIVOS = 50
+MAX_DADOS_TIMER_BYTES = 8 * 1024
+MAX_PRAZO_TIMER = timedelta(days=90)
+# `vence_em` um pouco no passado é relógio do bot atrasado, não erro.
+TOLERANCIA_PASSADO_TIMER = timedelta(minutes=1)
 
 
 class EstadoAviso(str, Enum):
@@ -29,6 +35,19 @@ class EstadoAviso(str, Enum):
 class Direcao(str, Enum):
     ENTRADA = "entrada"
     SAIDA = "saida"
+
+
+class TipoTimer(str, Enum):
+    ACOMPANHAR = "acompanhar"
+    LEMBRETE = "lembrete"
+    CANDIDATURA_PARADA = "candidatura_parada"
+    VIGIA = "vigia"
+
+
+class EstadoTimer(str, Enum):
+    ATIVO = "ativo"
+    DISPARADO = "disparado"
+    CANCELADO = "cancelado"
 
 
 @dataclass(frozen=True)
@@ -47,6 +66,23 @@ class Mensagem:
     direcao: Direcao
     texto: str
     criada_em: datetime
+
+
+@dataclass(frozen=True)
+class Timer:
+    """Linha de `timer_agente`. `dados` é do bot: o vagas-svc só guarda."""
+
+    id: int
+    pessoa_id: int
+    tipo: TipoTimer
+    vence_em: datetime
+    dados: dict
+    estado: EstadoTimer
+    criado_em: datetime
+
+
+class TimerNaoAtivo(Exception):
+    """O timer existe, mas já foi disparado ou cancelado (409)."""
 
 
 def novo_codigo() -> str:

@@ -332,7 +332,7 @@ e a conversa, e entrega ao mensageiro, pelas rotas `/interno/mensageiro/*`, o qu
   uma pessoa tem um chat. "Desligar o Telegram" desfaz o pareamento.
 - **O que é avisado:** as vagas da lista da tela (filtro do perfil, sem expiradas), ainda não vistas, com a nota que a
   tela mostra (`notas_validas`) maior ou igual a `nota_minima` (70), achadas depois do pareamento e ainda não
-  tratadas. Até 10 por pessoa por rodada, da maior nota para a menor. O mensageiro marca cada vaga como `enviado` ou
+  tratadas. Até 30 por pessoa por rodada, da maior nota para a menor (o bot mostra 3 em cartão e o resto no "Ver todas"). O mensageiro marca cada vaga como `enviado` ou
   `silenciado` (aviso desligado no mensageiro) e ela não volta.
 - **Memória:** `mensagem_agente` guarda as últimas 200 mensagens de cada pessoa (entrada e saída).
 - O seletor de pessoa não é autenticação: quem abre a tela de uma pessoa pode parear o próprio Telegram a ela (o
@@ -344,10 +344,15 @@ e a conversa, e entrega ao mensageiro, pelas rotas `/interno/mensageiro/*`, o qu
 | `GET /interno/mensageiro/chats/{chat_id}` | pareamento do chat (`pessoa_id`, `aviso_ativo`, `nota_minima`) ou `404` |
 | `PUT /interno/mensageiro/chats/{chat_id}/aviso` | `{ativo}`: pausa ou religa os avisos (`/parar`, `/voltar`) |
 | `DELETE /interno/mensageiro/chats/{chat_id}` | desfaz o pareamento (`/sair`): `204` ou `404` |
-| `GET /interno/mensageiro/avisos` | `{pessoas: [{pessoa_id, chat_id, vagas: [{url, titulo, empresa, nota}]}]}` |
+| `GET /interno/mensageiro/avisos` | `{pessoas: [{pessoa_id, chat_id, vagas: [VagaDoCartao]}]}` (ver abaixo) |
 | `POST /interno/mensageiro/avisos` | `{pessoa_id, vaga_urls, estado: enviado\|silenciado}`: `204`; vaga de outra pessoa `422` |
-| `GET /interno/mensageiro/pessoas/{id}/resumo` | contagens (`nao_vistas`, `avaliadas`, `acima_do_corte`) e as 10 melhores não vistas |
+| `GET /interno/mensageiro/pessoas/{id}/resumo` | contagens (`nao_vistas`, `avaliadas`, `acima_do_corte`) e as 10 melhores não vistas (`VagaDoCartao`) |
 | `GET/POST /interno/mensageiro/pessoas/{id}/mensagens` | lê (`?limite=` até 50) e grava `{direcao: entrada\|saida, texto}` |
+
+`VagaDoCartao` = `{url, titulo, empresa, nota, plataforma, local, remoto, faixa, salario, motivo}`: o que o cartão do
+Telegram mostra. `salario` (`{minimo, maximo, moeda, periodo}`, em centavos) só quando a vaga já tem; `motivo` é a
+primeira frase (até 200 caracteres) do `resumo` do mesmo pronto de compatibilidade que deu a nota (`notas_validas`),
+lido numa consulta só para as vagas da mensagem.
 
 ### Ferramentas do bot
 
@@ -357,7 +362,8 @@ e pessoa sem chat pareado é `404 {"detail": "Pessoa sem chat pareado"}`. Cada r
 (lista, nota da IA, detalhe, candidaturas, perfil): nenhuma regra nova. Vaga, pedido ou candidatura que não é da pessoa
 é `404` (`Vaga não encontrada`, `Pedido não encontrado`, `Candidatura não encontrada`), nunca o da outra; `DadoInvalido`
 é `422`. Datas em ISO 8601 com fuso. `VagaResumo` = `{url, titulo, empresa, plataforma, local, remoto, publicada_em,
-primeira_vez_em, vista, salva, expirada, nota, faixa, candidatura: {id, status}|null}` (nota e faixa da tela).
+primeira_vez_em, vista, salva, expirada, nota, faixa, candidatura: {id, status}|null, salario, motivo}` (nota e faixa
+da tela; `salario` e `motivo` como no `VagaDoCartao`).
 
 | Método e caminho (depois de `/pessoas/{id}`) | O que faz |
 |---|---|
@@ -377,6 +383,7 @@ primeira_vez_em, vista, salva, expirada, nota, faixa, candidatura: {id, status}|
 | `GET /coletas/estado` | `{rodando, ultima: {terminada_em, novas (da pessoa), termos_com_erro}\|null}` (deste processo, desde a subida) |
 | `GET /candidaturas` | `?status=`: `{candidaturas: [{id, vaga_url, titulo, empresa, status, status_rotulo, aplicada_em, atualizada_em}]}` |
 | `POST /candidaturas` | `{url}`: `201` com a candidatura; `409` se já existe |
+| `GET /candidaturas/paradas` | `?dias=1-60` (padrão 7): `{candidaturas: [...]}` (mesmo formato) em `enviada`, `em_analise`, `teste` ou `entrevista` sem mudança há `dias` ou mais e sem timer `candidatura_parada` ativo com `dados.candidatura_id` igual ao id; da mais antiga para a mais nova |
 | `PATCH /candidaturas/{id}` | `{status}`: a candidatura |
 | `DELETE /candidaturas/{id}` | `204` |
 | `GET /perfil` | `{perfil}` no formato do `GET /perfil` (ou `null`) |
@@ -384,6 +391,9 @@ primeira_vez_em, vista, salva, expirada, nota, faixa, candidatura: {id, status}|
 | `GET /curriculos` | `{base: {id, titulo, criado_em}\|null, adaptados: [{id, titulo, vaga_url, criado_em, pedido_id}]}` (sem o conteúdo) |
 | `PUT /aviso/nota-minima` | `{nota_minima: 0-100}`: o pareamento |
 | `GET /estado`, `PUT /estado` | `{estado: {...}}`: memória de trabalho do bot (objeto JSON até 64 KB; `{}` se nada); parear e desparear a apagam |
+| `GET /timers` | `?tipo=`: `{timers: [Timer]}`, só os ativos, por `vence_em` |
+| `POST /timers` | `{tipo, vence_em, dados}`: `201` Timer; `422` se `vence_em` está mais de 1 min no passado, mais de 90 dias à frente ou sem fuso, `dados` não é objeto ou passa de 8 KB, ou a pessoa já tem 50 ativos |
+| `DELETE /timers/{id}` | `204` (vira `cancelado`); `404` se não é dela ou não está ativo |
 
 `PATCH /perfil`: listas em `adicionar`/`remover` são `termos, excluir, modalidades, localidades, plataformas, niveis,
 skills`; `definir` aceita `publicada_desde_dias, ocultar_candidatadas, salario_minimo, salario_minimo_usd` (`null` limpa
@@ -392,6 +402,19 @@ os opcionais). Itens são comparados por palavra (`python` = `Python`, `frontend
 `PUT /perfil` (`validar_perfil`). `simular=true` devolve a prévia sem gravar; sem ele, o perfil é relido e gravado sob a
 trava da linha da pessoa (o `PUT /perfil` usa a mesma), então uma mudança feita na tela entre a prévia e a confirmação
 não se perde. A tabela `estado_mensageiro` vem da migration `019_mensageiro_estado.sql`.
+
+### Timers do bot
+
+Timers que sobrevivem a restart do bot (tabela `timer_agente`, migration `020_timer_agente.sql`). `tipo` é
+`acompanhar` (pedido de currículo ou coleta), `lembrete` (marcado pela pessoa), `candidatura_parada` ("não lembrar de
+novo antes de X") ou `vigia` (empresa/termo). `dados` é do bot: o vagas-svc só guarda (objeto JSON até 8 KB). Timer =
+`{id, pessoa_id, tipo, vence_em, dados, estado: ativo|disparado|cancelado, criado_em}`. Desparear cancela os ativos da
+pessoa; parear também, quando o par (pessoa, chat) muda (o chat passou para outra pessoa ou a pessoa trocou de chat).
+
+| Método e caminho | O que faz |
+|---|---|
+| `GET /interno/mensageiro/timers/vencidos` | `?limite=1-100` (padrão 50): `{timers: [Timer + chat_id]}`, ativos com `vence_em` já passado, só de pessoas pareadas, do mais antigo ao mais novo |
+| `POST /interno/mensageiro/timers/{id}/disparado` | `{reagendar_para: iso\|null, dados: objeto\|null}`: `200` Timer. Com `reagendar_para` (mesmas regras do `vence_em`) continua `ativo` com o novo `vence_em` (e `dados` novos, se vierem); sem, vira `disparado`. `404` se não existe, `409` se não está ativo |
 
 Todas exigem `Authorization: Bearer` com o token de `VAGAS_MENSAGEIRO_TOKEN_FILE` (ou `VAGAS_MENSAGEIRO_TOKEN`),
 diferente do token do worker de IA; sem token configurado, `503`. Escritas exigem `Content-Type: application/json`.

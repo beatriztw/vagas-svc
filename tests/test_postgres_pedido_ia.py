@@ -254,10 +254,11 @@ class PedidoIAPostgresTest(unittest.TestCase):
         with self.assertRaises(self.errors.CheckViolation):
             self.conn.execute("UPDATE rotulo_ia SET faixa = 'media'")
 
-    def concluir_compat(self, base_id, versao, nota, faixa, url=URL_A):
+    def concluir_compat(self, base_id, versao, nota, faixa, url=URL_A, resumo=RESULTADO["resumo"]):
         p, _ = self.repo.criar(url, "compatibilidade", curriculo_base_id=base_id)
         r = self.repo.proximo()
-        self.repo.concluir(r.id, r.tentativas, {**RESULTADO, "nota": nota, "faixa": faixa}, versao, "m", nota, faixa)
+        resultado = {**RESULTADO, "nota": nota, "faixa": faixa, "resumo": resumo}
+        self.repo.concluir(r.id, r.tentativas, resultado, versao, "m", nota, faixa)
         return p
 
     def base(self, titulo="Base"):
@@ -302,6 +303,33 @@ class PedidoIAPostgresTest(unittest.TestCase):
         self.assertEqual(self.repo.notas_compatibilidade(b2, "compatibilidade-v1"), {URL_A: NotaIA(50, Faixa.MEDIA)})
         self.assertEqual(self.repo.notas_compatibilidade(b1, None)[URL_A], NotaIA(60, Faixa.MEDIA))
         self.assertEqual(self.repo.versoes_compatibilidade(), {"compatibilidade-v1", "compatibilidade-v2"})
+
+    def test_resumos_do_mesmo_pronto_da_nota_so_das_urls_pedidas(self):
+        from src.repository.pedido_ia_postgres import PedidoIARepositoryPostgres
+        from src.repository.postgres import VagaEncontradaRepositoryPostgres
+        from src.model.vaga_externa import VagaExterna
+
+        b1, b2 = self.base("B1").id, self.base("B2").id
+        self.concluir_compat(b1, "compatibilidade-v1", 30, "baixa", resumo="Antigo.")
+        self.concluir_compat(b1, "compatibilidade-v1", 80, "alta", resumo="Novo. Segunda frase.")
+        self.concluir_compat(b2, "compatibilidade-v1", 50, "média", resumo="Da outra base.")
+        self.concluir_compat(b1, "compatibilidade-v2", 60, "média", resumo="Da v2.")
+        self.concluir_compat(b1, "compatibilidade-v1", 20, "baixa", URL_B, resumo=["não", "é", "texto"])
+
+        self.assertEqual(
+            self.repo.resumos_compatibilidade(b1, "compatibilidade-v1", [URL_A, URL_B]), {URL_A: "Novo. Segunda frase."}
+        )
+        self.assertEqual(self.repo.resumos_compatibilidade(b1, "compatibilidade-v2", [URL_A]), {URL_A: "Da v2."})
+        self.assertEqual(self.repo.resumos_compatibilidade(b2, None, [URL_A]), {URL_A: "Da outra base."})
+        self.assertEqual(self.repo.resumos_compatibilidade(b1, "compatibilidade-v1", [URL_B]), {})
+        self.assertEqual(self.repo.resumos_compatibilidade(b1, "compatibilidade-v1", []), {})
+
+        # A mesma URL na pessoa 2 não enxerga o resumo da pessoa 1.
+        self.conn.execute("INSERT INTO pessoa (id, nome_exibicao) VALUES (2, 'Pessoa 2')")
+        VagaEncontradaRepositoryPostgres(self.conn, 2).registrar(
+            [VagaExterna(titulo="Analista", empresa="Acme", plataforma="Remotar", url=URL_A)], "dados"
+        )
+        self.assertEqual(PedidoIARepositoryPostgres(self.conn, 2).resumos_compatibilidade(b1, None, [URL_A]), {})
 
     def test_marcar_base_so_no_rodando_da_tentativa_atual(self):
         b1, b2 = self.base("B1").id, self.base("B2").id
