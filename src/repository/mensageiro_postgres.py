@@ -112,9 +112,12 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
         with self._conn.transaction(), self._conn.cursor() as cur:
             cur.execute("DELETE FROM pareamento_telegram WHERE pessoa_id = %s", (pessoa_id,))
             cur.execute("DELETE FROM estado_mensageiro WHERE pessoa_id = %s", (pessoa_id,))
-            cur.execute(_CANCELAR_TIMERS, (pessoa_id,))
+            # O DELETE vem antes do cancelamento: ele espera a trava de um `criar_timer` em andamento (FOR UPDATE na
+            # mesma linha), e o UPDATE seguinte, com foto nova do banco, já vê o timer que ele gravou.
             cur.execute("DELETE FROM pessoa_telegram WHERE pessoa_id = %s", (pessoa_id,))
-            return cur.rowcount > 0
+            desfeito = cur.rowcount > 0
+            cur.execute(_CANCELAR_TIMERS, (pessoa_id,))
+            return desfeito
 
     def definir_aviso(self, chat_id: int, ativo: bool) -> Pareamento | None:
         with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:

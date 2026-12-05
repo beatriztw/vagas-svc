@@ -266,6 +266,30 @@ class TimersPostgresTest(unittest.TestCase):
         self.repo.parear(HASH_1, 555, AGORA)
         self.assertEqual(self.repo.timers_ativos(1), [])
 
+    def test_desparear_no_meio_de_um_criar_timer_cancela_o_timer_novo(self):
+        """O `criar_timer` de outra conexão segura a trava do pareamento e grava; o desparear chega no meio."""
+        outra = _conexao_extra(self, self.schema)
+        terminou = threading.Event()
+
+        def desparear():
+            self.classe(_conexao_extra(self, self.schema)).desparear_pessoa(2)
+            terminou.set()
+
+        executor = ThreadPoolExecutor(1)
+        self.addCleanup(executor.shutdown)
+        with outra.transaction():
+            outra.execute("SELECT 1 FROM pessoa_telegram WHERE pessoa_id = 2 FOR UPDATE")
+            timer_id = outra.execute(
+                "INSERT INTO timer_agente (pessoa_id, tipo, vence_em) VALUES (2, 'lembrete', now()) RETURNING id"
+            ).fetchone()[0]
+            futuro = executor.submit(desparear)
+            time.sleep(0.5)
+            self.assertFalse(terminou.is_set())  # esperando a trava do criar_timer
+        # O criar_timer confirmou; o desparear segue e tem que cancelar o timer que acabou de nascer.
+        futuro.result(10)
+        self.assertIsNone(self.repo.da_pessoa(2))
+        self.assertEqual(self.estado(timer_id), "cancelado")
+
     def test_parear_que_muda_o_par_cancela_e_o_mesmo_par_mantem(self):
         do_um = self.criar(1, 5)
         do_dois = self.criar(2, 5)
