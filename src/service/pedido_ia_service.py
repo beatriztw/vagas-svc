@@ -26,6 +26,7 @@ from src.model.pedido_ia import (
     PedidoIA,
     PedidoInexistente,
     TipoPedidoIA,
+    motivo_do_resumo,
 )
 from src.model.resultado_ia import (
     validar_prompt_versao,
@@ -225,6 +226,17 @@ class PedidoIAService:
         if base is None:
             return {}
         return self.pedidos.notas_compatibilidade(base.id, self.versao_compatibilidade())
+
+    def motivos(self, urls: Iterable[str]) -> dict[str, str]:
+        """vaga_url -> primeira frase do `resumo` do pronto que deu a nota de `notas_validas` (mesma base e versão).
+        Uma consulta só para as `urls` pedidas (as que vão para a mensagem), não para a lista inteira."""
+        urls = list(dict.fromkeys(urls))
+        base = self.curriculos.obter_base() if urls else None
+        if base is None:
+            return {}
+        resumos = self.pedidos.resumos_compatibilidade(base.id, self.versao_compatibilidade(), urls)
+        motivos = {url: motivo_do_resumo(resumo) for url, resumo in resumos.items()}
+        return {url: m for url, m in motivos.items() if m is not None}
 
     def enfileirar_lote(self, candidatas: Iterable, limite: int | None = None) -> int:
         """`_enfileirar_lote` sob a trava do lote. Com outro enfileiramento rodando, ESPERA a vez

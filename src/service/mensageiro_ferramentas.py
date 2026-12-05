@@ -12,12 +12,13 @@ import logging
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from src.model.candidatura import CandidaturaComVaga, StatusCandidatura
 from src.model.curriculo import Curriculo
 from src.model.detalhe_vaga import requisitos_para_json, salario_para_json
 from src.model.erros import DadoInvalido
+from src.model.mensageiro import TipoTimer
 from src.model.pedido_ia import NotaIA, PedidoIA, TipoPedidoIA
 from src.model.perfil import Perfil
 from src.model.vaga import Modalidade, Nivel
@@ -39,6 +40,16 @@ MAX_VAGAS_POR_LISTA = 20
 MAX_DESCRICAO = 6000
 # Quanto o POST /coletas espera a coleta pegar a trava (só para responder 409 se outra estiver rodando).
 ESPERA_INICIO_COLETA_S = 10.0
+
+# Candidatura parada: status em que a pessoa ainda espera resposta, e quantos dias sem mudança contam.
+STATUS_QUE_PARAM = (
+    StatusCandidatura.ENVIADA,
+    StatusCandidatura.EM_ANALISE,
+    StatusCandidatura.TESTE,
+    StatusCandidatura.ENTREVISTA,
+)
+DIAS_PARADA_PADRAO = 7
+MAX_DIAS_PARADA = 60
 
 LISTAS_DO_PERFIL = ("termos", "excluir", "modalidades", "localidades", "plataformas", "niveis", "skills")
 ESCALARES_DO_PERFIL = ("publicada_desde_dias", "ocultar_candidatadas", "salario_minimo", "salario_minimo_usd")
@@ -83,6 +94,7 @@ def vaga_resumo(
     notas: Mapping[str, NotaIA],
     candidaturas: Mapping[str, CandidaturaComVaga],
     agora: datetime,
+    motivos: Mapping[str, str] | None = None,
 ) -> dict:
     nota = notas.get(vaga.url)
     candidatura = candidaturas.get(vaga.url)
@@ -103,6 +115,9 @@ def vaga_resumo(
         "candidatura": (
             {"id": candidatura.id, "status": candidatura.status.value} if candidatura is not None else None
         ),
+        # O que o cartão do Telegram mostra: o salário que a vaga já tem (centavos) e o porquê da nota.
+        "salario": salario_para_json(vaga.salario),
+        "motivo": (motivos or {}).get(vaga.url) if nota is not None else None,
     }
 
 
@@ -317,7 +332,11 @@ class FerramentasMensageiro:
             vagas = lida.vagas
         candidaturas = self._candidaturas_por_url(ctx)
         agora = self._relogio()
-        return {"total": lida.total, "vagas": [vaga_resumo(v, notas, candidaturas, agora) for v in vagas]}
+        motivos = ctx.ia.motivos(v.url for v in vagas if v.url in notas)
+        return {
+            "total": lida.total,
+            "vagas": [vaga_resumo(v, notas, candidaturas, agora, motivos) for v in vagas],
+        }
 
     def detalhe(self, pessoa_id: int, url: str | None) -> dict:
         """O detalhe como a tela abre: `DetalheService.carregar` (busca no provider o que ainda faltar)."""
@@ -326,7 +345,9 @@ class FerramentasMensageiro:
         if aberta is None:
             raise NaoEncontrado("Vaga não encontrada")
         vaga = aberta.vaga
-        corpo = vaga_resumo(vaga, ctx.ia.notas_validas(), self._candidaturas_por_url(ctx), self._relogio())
+        notas = ctx.ia.notas_validas()
+        motivos = ctx.ia.motivos([vaga.url]) if vaga.url in notas else {}
+        corpo = vaga_resumo(vaga, notas, self._candidaturas_por_url(ctx), self._relogio(), motivos)
         corpo["expirada"] = aberta.expirada
         corpo.update(
             descricao=vaga.descricao[:MAX_DESCRICAO] if vaga.descricao else None,
@@ -448,6 +469,27 @@ class FerramentasMensageiro:
         ctx = self._ctx(pessoa_id)
         filtro = validar_status(status) if status else None
         return [candidatura_json(c) for c in ctx.candidaturas.listar() if filtro is None or c.status == filtro]
+
+    def candidaturas_paradas(self, pessoa_id: int, dias: int = DIAS_PARADA_PADRAO) -> list[dict]:
+        """Candidaturas ainda esperando resposta (`STATUS_QUE_PARAM`) sem mudança há `dias` ou mais, menos as que já
+        têm um timer `candidatura_parada` ativo (o "não lembrar de novo antes de X" do bot). Da mais antiga
+        (`atualizada_em`) para a mais nova."""
+        if isinstance(dias, bool) or not isinstance(dias, int) or not 1 <= dias <= MAX_DIAS_PARADA:
+            raise DadoInvalido(f"dias tem que estar entre 1 e {MAX_DIAS_PARADA}")
+        ctx = self._ctx(pessoa_id)
+        # Só id inteiro conta (`True` seria a candidatura 1): o vagas-svc guarda `dados` sem interpretar.
+        adiadas = {
+            id
+            for t in self.mensageiro.timers(pessoa_id, TipoTimer.CANDIDATURA_PARADA)
+            if isinstance(id := t.dados.get("candidatura_id"), int) and not isinstance(id, bool)
+        }
+        corte = self._relogio() - timedelta(days=dias)
+        paradas = [
+            c
+            for c in ctx.candidaturas.listar()
+            if c.status in STATUS_QUE_PARAM and c.atualizada_em <= corte and c.id not in adiadas
+        ]
+        return [candidatura_json(c) for c in sorted(paradas, key=lambda c: (c.atualizada_em, c.id))]
 
     def marcar_aplicada(self, pessoa_id: int, url: str) -> dict:
         ctx = self._ctx(pessoa_id)

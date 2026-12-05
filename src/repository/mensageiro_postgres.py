@@ -9,18 +9,40 @@ from psycopg.types.json import Jsonb
 from src.model.erros import DadoInvalido
 from src.model.mensageiro import (
     MAX_MENSAGENS_POR_PESSOA,
+    MAX_TIMERS_ATIVOS,
     Direcao,
     EstadoAviso,
+    EstadoTimer,
     Mensagem,
     Pareamento,
+    Timer,
+    TimerNaoAtivo,
+    TipoTimer,
 )
 from src.repository.mensageiro import MensageiroRepository
 
 _COLUNAS = "pessoa_id, chat_id, pareado_em, aviso_ativo, nota_minima"
+_COLUNAS_TIMER = "id, pessoa_id, tipo, vence_em, dados, estado, criado_em"
+# Cancela os timers ativos de uma pessoa (desparear, ou parear que tira o chat dela).
+_CANCELAR_TIMERS = (
+    "UPDATE timer_agente SET estado = 'cancelado', atualizado_em = now() WHERE pessoa_id = %s AND estado = 'ativo'"
+)
 
 
 def _pareamento(linha: dict | None) -> Pareamento | None:
     return Pareamento(**linha) if linha is not None else None
+
+
+def _timer(linha: dict) -> Timer:
+    return Timer(
+        linha["id"],
+        linha["pessoa_id"],
+        TipoTimer(linha["tipo"]),
+        linha["vence_em"],
+        linha["dados"],
+        EstadoTimer(linha["estado"]),
+        linha["criado_em"],
+    )
 
 
 def _mensagem(linha: dict) -> Mensagem:
@@ -55,7 +77,14 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
                 return None
             pessoa_id = linha["pessoa_id"]
             # O chat sai de quem o tinha e a pessoa perde o chat anterior; depois grava o novo par.
-            cur.execute("DELETE FROM pessoa_telegram WHERE chat_id = %s OR pessoa_id = %s", (chat_id, pessoa_id))
+            cur.execute(
+                "DELETE FROM pessoa_telegram WHERE chat_id = %s OR pessoa_id = %s RETURNING pessoa_id, chat_id",
+                (chat_id, pessoa_id),
+            )
+            # Par (pessoa, chat) que mudou é um desparear: os timers ativos dele são cancelados.
+            for desfeito in cur.fetchall():
+                if (desfeito["pessoa_id"], desfeito["chat_id"]) != (pessoa_id, chat_id):
+                    cur.execute(_CANCELAR_TIMERS, (desfeito["pessoa_id"],))
             # Conversa nova: a memória de trabalho do chat anterior (ação esperando "sim") não vale para este.
             cur.execute("DELETE FROM estado_mensageiro WHERE pessoa_id = %s", (pessoa_id,))
             cur.execute(
@@ -83,8 +112,12 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
         with self._conn.transaction(), self._conn.cursor() as cur:
             cur.execute("DELETE FROM pareamento_telegram WHERE pessoa_id = %s", (pessoa_id,))
             cur.execute("DELETE FROM estado_mensageiro WHERE pessoa_id = %s", (pessoa_id,))
+            # O DELETE vem antes do cancelamento: ele espera a trava de um `criar_timer` em andamento (FOR UPDATE na
+            # mesma linha), e o UPDATE seguinte, com foto nova do banco, já vê o timer que ele gravou.
             cur.execute("DELETE FROM pessoa_telegram WHERE pessoa_id = %s", (pessoa_id,))
-            return cur.rowcount > 0
+            desfeito = cur.rowcount > 0
+            cur.execute(_CANCELAR_TIMERS, (pessoa_id,))
+            return desfeito
 
     def definir_aviso(self, chat_id: int, ativo: bool) -> Pareamento | None:
         with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
@@ -160,3 +193,78 @@ class MensageiroRepositoryPostgres(MensageiroRepository):
                 (pessoa_id, limite),
             )
             return [_mensagem(linha) for linha in reversed(cur.fetchall())]
+
+    # --- Timers do bot ------------------------------------------------------------------------------------------
+
+    def criar_timer(self, pessoa_id: int, tipo: TipoTimer, vence_em: datetime, dados: dict, agora: datetime) -> Timer | None:
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            # A trava na linha do pareamento serializa os POSTs da pessoa (o teto não estoura) e o desparear (que
+            # apaga a linha): ou o timer nasce antes e é cancelado junto, ou a pessoa já não está pareada.
+            cur.execute("SELECT 1 FROM pessoa_telegram WHERE pessoa_id = %s FOR UPDATE", (pessoa_id,))
+            if cur.fetchone() is None:
+                return None
+            cur.execute(
+                "SELECT count(*) AS n FROM timer_agente WHERE pessoa_id = %s AND estado = 'ativo'", (pessoa_id,)
+            )
+            if cur.fetchone()["n"] >= MAX_TIMERS_ATIVOS:
+                raise DadoInvalido(f"a pessoa já tem {MAX_TIMERS_ATIVOS} timers ativos")
+            cur.execute(
+                "INSERT INTO timer_agente (pessoa_id, tipo, vence_em, dados, criado_em, atualizado_em) "
+                f"VALUES (%s, %s, %s, %s, %s, %s) RETURNING {_COLUNAS_TIMER}",
+                (pessoa_id, TipoTimer(tipo).value, vence_em, Jsonb(dados), agora, agora),
+            )
+            return _timer(cur.fetchone())
+
+    def timers_ativos(self, pessoa_id: int, tipo: TipoTimer | None = None) -> list[Timer]:
+        with self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"SELECT {_COLUNAS_TIMER} FROM timer_agente WHERE pessoa_id = %(p)s AND estado = 'ativo' "
+                "AND (%(tipo)s::text IS NULL OR tipo = %(tipo)s::text) ORDER BY vence_em, id",
+                {"p": pessoa_id, "tipo": TipoTimer(tipo).value if tipo is not None else None},
+            )
+            return [_timer(linha) for linha in cur.fetchall()]
+
+    def timers_vencidos(self, agora: datetime, limite: int) -> list[tuple[Timer, int]]:
+        if limite <= 0:
+            return []
+        colunas = ", ".join(f"t.{c.strip()}" for c in _COLUNAS_TIMER.split(","))
+        with self._conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                f"SELECT {colunas}, p.chat_id FROM timer_agente t JOIN pessoa_telegram p ON p.pessoa_id = t.pessoa_id "
+                "WHERE t.estado = 'ativo' AND t.vence_em <= %s ORDER BY t.vence_em, t.id LIMIT %s",
+                (agora, limite),
+            )
+            return [(_timer(linha), linha["chat_id"]) for linha in cur.fetchall()]
+
+    def disparar_timer(
+        self, timer_id: int, agora: datetime, reagendar_para: datetime | None, dados: dict | None
+    ) -> Timer | None:
+        with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+            if reagendar_para is None:
+                cur.execute(
+                    "UPDATE timer_agente SET estado = 'disparado', atualizado_em = %s "
+                    f"WHERE id = %s AND estado = 'ativo' RETURNING {_COLUNAS_TIMER}",
+                    (agora, timer_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE timer_agente SET vence_em = %s, dados = COALESCE(%s, dados), atualizado_em = %s "
+                    f"WHERE id = %s AND estado = 'ativo' RETURNING {_COLUNAS_TIMER}",
+                    (reagendar_para, Jsonb(dados) if dados is not None else None, agora, timer_id),
+                )
+            linha = cur.fetchone()
+            if linha is not None:
+                return _timer(linha)
+            cur.execute("SELECT 1 FROM timer_agente WHERE id = %s", (timer_id,))
+            if cur.fetchone() is None:
+                return None
+        raise TimerNaoAtivo()
+
+    def cancelar_timer(self, pessoa_id: int, timer_id: int, agora: datetime) -> bool:
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            cur.execute(
+                "UPDATE timer_agente SET estado = 'cancelado', atualizado_em = %s "
+                "WHERE id = %s AND pessoa_id = %s AND estado = 'ativo'",
+                (agora, timer_id, pessoa_id),
+            )
+            return cur.rowcount > 0

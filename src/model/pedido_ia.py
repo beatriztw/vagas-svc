@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -12,6 +13,10 @@ MAX_ERRO = 500
 MAX_RESULTADO_BYTES = 64 * 1024
 
 ERRO_SEM_BASE = "Não há currículo base"
+# O porquê da nota no cartão do Telegram: a primeira frase do `resumo` da compatibilidade, até aqui.
+MAX_MOTIVO = 200
+# Fim de frase: . ! ? (ou reticências) seguido de espaço ou do fim. "3.5" e "v1.2" não cortam.
+_FIM_DE_FRASE = re.compile(r"[.!?…]+(?=\s|$)")
 
 # Prioridade na fila: o clique da pessoa passa na frente do lote.
 PRIORIDADE_PESSOA = 0
@@ -84,3 +89,22 @@ class PedidoInexistente(LookupError):
 
 class PedidoEmConflito(RuntimeError):
     """O pedido não está rodando ou a tentativa não é a atual (409)."""
+
+
+def motivo_do_resumo(resumo) -> str | None:
+    """A primeira frase do `resumo` (espaços juntados), com no máximo MAX_MOTIVO caracteres. None se não há texto.
+
+    Frase maior que o teto é cortada na última palavra que cabe, com reticências."""
+    if not isinstance(resumo, str):
+        return None
+    texto = " ".join(resumo.split())
+    if not texto:
+        return None
+    fim = _FIM_DE_FRASE.search(texto)
+    frase = texto[: fim.end()] if fim else texto
+    if len(frase) <= MAX_MOTIVO:
+        return frase
+    cortada = frase[: MAX_MOTIVO - 1]
+    if " " in cortada:
+        cortada = cortada.rsplit(" ", 1)[0]
+    return cortada.rstrip(" ,;:-") + "…"
